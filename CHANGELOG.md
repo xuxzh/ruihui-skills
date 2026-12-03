@@ -9,14 +9,21 @@
 
 ## [Unreleased]
 
+## [0.15.1] - 2026-12-03
+
+**升级须做**：本机技能目录里的 `rh-product-feedback` 要按「快速开始」的「重装 / 更新」走一遍（或直接用仓库的 `skills/rh-product-feedback/` 覆盖），否则带图提单仍是旧行为；之前已经写进单据正文的坏图引用不会自动修复，需要时在禅道网页端重新插入（附件都还在）。
+
 ### 修复
 
 - 带图提单后图片在网页上显示不出来（只剩附件或坏图）：`file-create` 给出的图片引用改为「服务端返回的读取地址 + `?v=1`」（如 `/file-read-6530.png?v=1`），不再用 GET 风格的 `/index.php?m=file&f=read&t=png&fileID=N`。根因在禅道 22.7（旗舰版 8.7）：PATH_INFO 站点不路由 GET 风格地址；保存正文时 `file->processImgURL` 把精确等于读取地址的 `<img>` 改写成占位，但经 API 保存（`api.php` 把 `requestType` 强制成 `GET`）改写出来的是 `{png.N}`，展示端只认 `{N.png}`；客户端直接写 `{N.png}` 又会先被 HTMLPurifier 编成 `%7B…%7D`。带查询串的读取地址两边都精确匹配不上，原样落库、原样展示（实测网页里 8px 与 1600px 的图都正常显示，大图靠 CSS 缩到正文宽度）
 - 对已有内嵌图片的单据做「补充说明」会把原有图片弄坏：追加模式写回的原文是详情接口展开后的精确读取地址，经 API 保存即被改写成坏图占位；现在写回前给这些读取地址补上同样的查询串（缺陷单与反馈单的追加模式都生效）
 - 查询投影丢失图片引用：`bug --id` / `feedback --id` 的 `body` 之前只认 `fileID=N` 一种写法，服务端展开后的 `/file-read-N.png`、落库的 `{N.png}` / `{png.N}`、被编码的 `%7BN.png%7D` 都被当普通标签剥掉，Agent 看不到「正文里有没有图」；现在四种写法都归一成 `<img fileID="N">`
+
+### 变更
+
 - SKILL.md §6 把完成标准写死：「图只挂在附件列表里不算完成」，回读要看到 `<img fileID="N">` 且 `N` 与传图返回一致（触发本次修复的实例 #2095：传图成功、附件挂在单据上，但正文里没有引用、历史里也没有「编辑」动作——更新正文这一步没有做）
 - 测试侧：假服务复刻 8.7 经 API 保存时对图片引用的改写（精确读取地址 → `{png.N}`、`{N.png}` → `%7B…%7D`）并返回上传的读取地址；新增 F11 / F12（引用形态与对照组）、A20 / A21（补充说明保护原有图片）、R12（投影认四种写法），`e2e-mock` 与 `upload` 的断言跟着改
-- 已知限制（未修，已记录在 `references/zentao-cli.md`）：8.7 上反馈单走 v1 回退读详情时，追加说明写回的是投影文本，`desc` 里原有的 HTML 排版与内嵌图片不保留（附件本身还在）
+- 已知限制（未修，记在 `references/zentao-cli.md`）：8.7 上反馈单走 v1 回退读详情时，追加说明写回的是投影文本，`desc` 里原有的 HTML 排版与内嵌图片不保留（附件本身还在）
 
 ## [0.15.0] - 2026-11-26
 
@@ -234,7 +241,8 @@
 - 写入结果不确定时先查后报，同一份内容不重复创建（禅道创建没有幂等键）
 - 边界写进技能：写入经禅道 MCP 的共享身份，单据留痕在该账号名下；附件上传、关闭、删除、指派不开放
 
-[Unreleased]: https://github.com/xuxzh/ruihui-skills/compare/v0.15.0...HEAD
+[Unreleased]: https://github.com/xuxzh/ruihui-skills/compare/v0.15.1...HEAD
+[0.15.1]: https://github.com/xuxzh/ruihui-skills/compare/v0.15.0...v0.15.1
 [0.15.0]: https://github.com/xuxzh/ruihui-skills/compare/v0.14.0...v0.15.0
 [0.14.0]: https://github.com/xuxzh/ruihui-skills/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/xuxzh/ruihui-skills/compare/v0.12.0...v0.13.0
