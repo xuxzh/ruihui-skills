@@ -110,6 +110,12 @@ function readArgv(argvLog) {
     .map((line) => JSON.parse(line));
 }
 
+/** 正文里的图片引用指向的文件 ID：入口脚本写的引用是 /file-read-N.png?v=1（服务端读取地址 + 查询串），也兼容 GET 风格的 fileID=N。 */
+function fileIdReferencedIn(body) {
+  const matched = String(body || '').match(/\/file-read-(\d+)\.\w+|fileID=["']?(\d+)/);
+  return matched ? (matched[1] ?? matched[2]) : undefined;
+}
+
 test('T04 用户取消提交：不发生任何写入', { skip: NEEDS_CLI }, async () => {
   await withAssistant({}, async ({ zentao, state }) => {
     const assistant = new FeedbackAssistant({ zentao, confirm: async () => false });
@@ -561,7 +567,7 @@ test('L14 反馈单带图闭环：图片引用落在正文里、附件挂在目�
     // 断言落在假服务落库的正文上（不是入口脚本的投影）
     const feedback = [...state.feedbacks.values()].find((f) => f.title.includes(E2E_MARKER_PREFIX));
     assert.ok(feedback, '假服务里应留着这条反馈（删除故意失败）');
-    const fileId = (feedback.desc.match(/fileID=["']?(\d+)/) || [])[1];
+    const fileId = fileIdReferencedIn(feedback.desc);
     assert.ok(fileId, `正文里应有图片引用：${feedback.desc}`);
     assert.match(feedback.desc, /【截图 1】/, '追加段落应有标注行');
 
@@ -802,7 +808,7 @@ test('L15 缺陷单带图闭环：图片引用落在正文里、附件挂在目�
     // 断言落在假服务落库的正文上（不是入口脚本的投影）
     const bug = [...state.bugs.values()].find((b) => b.title.includes(E2E_MARKER_PREFIX));
     assert.ok(bug, '假服务里应留着这条缺陷（删除故意失败）');
-    const fileId = (bug.steps.match(/fileID=["']?(\d+)/) || [])[1];
+    const fileId = fileIdReferencedIn(bug.steps);
     assert.ok(fileId, `正文里应有图片引用：${bug.steps}`);
     assert.match(bug.steps, /【截图 1】/, '追加段落应有标注行');
 
@@ -826,7 +832,7 @@ test('L16 带图时上传失败：如实报失败，不写正文、不假装图�
     // 正文里不能有图片引用：没传上去就不该写进去
     const feedback = [...state.feedbacks.values()].find((f) => f.title.includes(E2E_MARKER_PREFIX));
     assert.ok(feedback, '假服务里应留着这条反馈（删除故意失败）');
-    assert.doesNotMatch(feedback.desc, /fileID=/, '上传失败不该往正文里写图片引用');
+    assert.doesNotMatch(feedback.desc, /fileID=|file-read-\d+\.png/, '上传失败不该往正文里写图片引用');
     assert.equal(updatesOf(state, 'feedback').length, 1, '只应有补充说明那一次更新，不该有带图的更新');
   });
 });

@@ -78,6 +78,8 @@ export function createMockApiState(overrides = {}) {
     bugStepsDropImage: false,
     // 缺陷正文里的 <img> 落库时被服务端补 onload（真实实例行为），用来验证正文归一化
     bugStepsOnload: false,
+    // 关掉「经 API 保存时对精确读取地址 / {N.扩展名} 占位的改写」（默认开，复刻旗舰版 8.7 的真实行为）
+    apiImageRewriteOff: false,
     nextBugId: 1900,
     nextFeedbackId: 900,
     nextIssueId: 2900,
@@ -383,6 +385,17 @@ function updateRecord(state, record, payload, kind) {
     if (payload.desc !== undefined && state.feedbackImageOnload) {
       patched.desc = patched.desc.replace(/<img\b/gi, '<img onload="setImageSize(this,0)"');
     }
+    // 复刻旗舰版 8.7（禅道 22.7）经 API 保存时对图片引用的处理：src 精确等于读取地址 /file-read-N.png 的
+    // 被改写成 {png.N}（API 请求下 requestType 被强制成 GET，占位里扩展名排在前面，展示端认不出）；
+    // 直接写 {N.png} 占位的会被 HTMLPurifier 编成 %7BN.png%7D。带查询串的读取地址两边都不命中，原样落库。
+    if (!state.apiImageRewriteOff) {
+      for (const key of ['steps', 'desc']) {
+        if (payload[key] === undefined) continue;
+        patched[key] = String(patched[key])
+          .replace(/ src="((?:\/|\S+\/)?file-read-(\d+)\.(\w+))" /g, ' src="{$3.$2}" ')
+          .replace(/ src="\{(\d+)\.(\w+)\}" /g, ' src="%7B$1.$2%7D" ');
+      }
+    }
     // 只改派负责人时，禅道记的是一条「指派」流水（不是「编辑」）；字段比较按值（数组/对象按 JSON）
     const sameValue = (a, b) => JSON.stringify(a) === JSON.stringify(b);
     const onlyAssigneeChanged =
@@ -679,6 +692,8 @@ function route(state, req, pathname, query, token, payload) {
     state.files.set(id, {
       id,
       size,
+      // 服务端自己生成的读取地址（PATH_INFO 站点的形态；真实实例的返回里就带这个 url）
+      url: `/file-read-${id}.png`,
       objectType: multipartField(payload.__raw, 'objectType'),
       objectId: multipartField(payload.__raw, 'objectID'),
       addedBy: 'mock-user',

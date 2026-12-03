@@ -651,10 +651,10 @@ node <技能目录>/scripts/zentao.mjs file-create --file <图片路径> --objec
 输出是一行 JSON：
 
 ```json
-{"ok":true,"kind":"file","fileId":6530,"objectType":"feedback","objectId":421,"extension":"png","reference":"<img src=\"/index.php?m=file&f=read&t=png&fileID=6530\" alt=\"file-read-6530.png\" />"}
+{"ok":true,"kind":"file","fileId":6530,"objectType":"feedback","objectId":421,"extension":"png","reference":"<img src=\"/file-read-6530.png?v=1\" alt=\"file-read-6530.png\" />"}
 ```
 
-`fileId` 是禅道里的附件标识，`objectType`/`objectId` 是这次上传请求带的挂载对象——**它就是目标单据**（禅道 CLI 没有 `file get` / `file list`，附件的身份只能靠上传返回的标识与挂载对象核对）。`reference` 是要放进正文的那一行引用。
+`fileId` 是禅道里的附件标识，`objectType`/`objectId` 是这次上传请求带的挂载对象——**它就是目标单据**（禅道 CLI 没有 `file get` / `file list`，附件的身份只能靠上传返回的标识与挂载对象核对）。`reference` 是要放进正文的那一行引用，**原样使用，不要自己改写或手拼**：它用的是服务端返回的读取地址（`/file-read-<文件 ID>.<扩展名>`）加一段查询串 `?v=1`，网页端按这个地址直接把图显示在正文里（为什么带查询串见第 6 节）。
 
 ### 4. 更新正文
 
@@ -677,7 +677,7 @@ node <技能目录>/scripts/zentao.mjs file-create --file <图片路径> --objec
 
 ────
 【截图 1】
-<img src="/index.php?m=file&f=read&t=png&fileID=6530" alt="file-read-6530.png" />
+<img src="/file-read-6530.png?v=1" alt="file-read-6530.png" />
 ```
 
 载荷里的 `desc`（缺陷单是 `steps`）写「完整原文 + 空行 + 分隔行 + 图片引用」，`expectedBody` 写用户确认时看到的那份原文，`appendLabel` 写「截图 1」。缺陷单的追加部分按纯文本逐行写（分隔行、标注行、引用行，不包 `<p>`）——F4 的 `<p>` 规则说的是手写的补充说明段落。
@@ -689,7 +689,7 @@ node <技能目录>/scripts/zentao.mjs file-create --file <图片路径> --objec
 - **正文写进去了**：更新命令自己回读，完整预期正文归一化后逐字一致才算成功；有 `actions` 时再确认本次新增了 `edited`（CLI 0.4.4 不返回 `actions`，不拿它判失败）。
 - **引用指向的就是这次上传的附件**：正文里那行引用的 `fileID` 与传图返回的 `fileId` 一致；附件挂载对象是传图输出里的 `objectType`/`objectId`（目标单据）——这两个值是**上传请求带的**，服务端不回读挂载对象（CLI 没有 `file get` / `file list`），所以「挂在哪张单据上」靠上传请求与正文里的引用两头对上。
 
-注意：查询输出（`bug --id` / `feedback --id`）会把 HTML 标签剥掉，**图片引用**保留成 `<img fileID="6530">`（只认文件标识，服务端补的 `onload` 等属性不显示）—— 看得到「正文里指着哪张图」，要看图本身就得打开禅道单据。
+注意：查询输出（`bug --id` / `feedback --id`）会把 HTML 标签剥掉，**图片引用**保留成 `<img fileID="6530">`（只认文件标识；不管是入口脚本写的读取地址、服务端展开后的展示形态，还是落库的占位形态，都归一到这一个样子，服务端补的 `onload` 等属性不显示）—— 看得到「正文里指着哪张图」，要看图本身就得打开禅道单据。单据里原有的内嵌图片不用 Agent 操心：更新命令写回原文前会给它们的读取地址补上查询串，不被服务端改坏（见第 6 节）。
 
 交付时说明正文里带了几张图：
 
@@ -702,21 +702,23 @@ node <技能目录>/scripts/zentao.mjs file-create --file <图片路径> --objec
 
 ### 6. 引用标签的形态
 
-正文里的图片引用固定长这样：
+正文里的图片引用由 `file-create` 给出，固定长这样：
 
 ```html
-<img src="/index.php?m=file&f=read&t=<扩展名>&fileID=<文件 ID>" alt="file-read-<文件 ID>.<扩展名>" />
+<img src="/file-read-<文件 ID>.<扩展名>?v=1" alt="file-read-<文件 ID>.<扩展名>" />
 ```
 
-- 用**相对路径**，不要写绝对地址（禅道地址随部署变，写死会在别的环境失效）。
-- `t` 是扩展名（小写、不带点），`fileID` 是上传返回的文件 ID。
+- `src` 是**服务端返回的读取地址**（PATH_INFO 站点是 `/file-read-<文件 ID>.<扩展名>`；上传返回里没有读取地址时才退回 GET 风格的 `/index.php?m=file&f=read&t=<扩展名>&fileID=<文件 ID>`），用**相对路径**，不要写绝对地址（禅道地址随部署变，写死会在别的环境失效）。
+- 末尾的 `?v=1` 不是版本号，是**有意加的查询串**。禅道 22.7（旗舰版 8.7）保存正文时会把 `src` 精确等于读取地址的 `<img>` 改写成 `{<文件 ID>.<扩展名>}` 占位、展示时再展开；但经 API 保存时改写出来的是 `{<扩展名>.<文件 ID>}`（扩展名在前），展示端认不出，图就成了坏图。直接写占位形态也不行——会先被 HTMLPurifier 把花括号编成 `%7B…%7D`。带上查询串后两边都精确匹配不上，地址原样落库、原样展示，网页靠 CSS 把大图缩到正文宽度（实测 1600px 的截图显示正常）。所以**不要去掉它，也不要改成别的写法**。
 - 不要用 base64 内联（`data:` 开头的 src）：禅道与消费端都不认这种写法。
+- 同一道理，`bug-update` / `feedback-update` 的追加模式会把读到的原文（服务端已展开成精确读取地址、补了 `onload`）写回去，脚本在写回前给这些读取地址补上查询串，原有的内嵌图片才不会被改坏。Agent 不需要也不应该在草稿里手改原文。
 
 ### 7. 边界
 
 - 一次诉求挂几张图就传几张，各自带一个标签；不要把多张图拼成一张。
 - 上传失败按 [error-handling.md](error-handling.md) 的「图片上传失败」处理：单据已经建好，如实说图没传上去，不重建单据，也不改用文字描述假装图已经放上去。
 - 上传结果不确定（超时、读不懂响应）：图片可能已经挂上去了——先去单据里看有没有多出这个附件，**不重复上传**（上传没有幂等键，重复会多出附件）；查不到就报未确认。
+- 网页里图显示不出来（坏图）：先看单据正文里引用的是哪种写法——`%7B…%7D`、`{png.N}`、`/index.php?m=file&f=read…` 都是旧写法在这台禅道上失效的形态（服务端行为变了，不是图没传上去，附件还在）。如实告诉终端用户，由他在禅道网页端重新插入；需要你重新带图时按 F5 重走一遍（新传一张、追加新引用），不要只改正文里的地址。
 - 删除单据时图片是否一并清理由禅道决定，技能不承诺。
 
 ## F6 流转、字段编辑与批量

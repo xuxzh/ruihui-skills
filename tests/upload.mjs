@@ -76,7 +76,7 @@ test('U01 上传成功：返回文件标识与图片引用，并核对服务端�
     assert.equal(data.fileId, 1);
     assert.equal(data.objectType, 'feedback');
     assert.equal(data.objectId, 65);
-    assert.match(data.reference, /^<img src="\/index\.php\?m=file&f=read&t=png&fileID=1"/);
+    assert.match(data.reference, /^<img src="\/file-read-1\.png\?v=1"/);
 
     // 上传请求确实带了内容与挂载对象
     assert.equal(uploads(state).length, 1);
@@ -167,7 +167,7 @@ test('U05 上传后回读目标单据：正文里有那张图的引用，附件�
     const stored = state.feedbacks.get(record.id).desc;
     assert.match(stored, /【截图 1】/);
     assert.ok(stored.includes(upload.data.reference), '正文里要有这张图的引用');
-    assert.ok(stored.includes(`fileID=${upload.data.fileId}`), '引用的 fileID 与上传返回的文件标识一致');
+    assert.ok(stored.includes(`/file-read-${upload.data.fileId}.png?v=1`), '引用指向上传返回的那个文件（读取地址 + 查询串）');
     assert.match(read.data.body, /截图 1/, '详情回读看得到追加段落的标签');
     assert.equal(read.data.actions.filter((a) => a.action === 'edited').length, 1, '本次新增了「编辑」流水');
   });

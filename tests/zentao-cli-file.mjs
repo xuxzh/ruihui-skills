@@ -41,6 +41,11 @@ if (mode === 'timeout') {
   process.stderr.write(JSON.stringify({ ok: false, error: { code: '5001', message: '请求超时' } }) + '\\n');
   process.exit(1);
 }
+if (mode === 'plain-id') {
+  // 老形态的返回：只有文件标识，没有服务端生成的读取地址
+  process.stdout.write(JSON.stringify({ ok: true, data: { id: 6530, objectType: 'bug', objectId: 1900 }, meta: {} }) + '\\n');
+  process.exit(0);
+}
 const { execFileSync } = require('node:child_process');
 execFileSync(process.env.RH_CLI_REAL, process.argv.slice(2), { stdio: 'inherit', env: process.env });
 `;
@@ -113,7 +118,8 @@ test('F01 缺陷单传图：图片挂到已存在的缺陷单上，输出文件�
     assert.equal(result.extension, 'png');
     assert.equal(
       result.reference,
-      '<img src="/index.php?m=file&f=read&t=png&fileID=6530" alt="file-read-6530.png" />',
+      // 读取地址用服务端返回的 url（PATH_INFO 站点的形态），末尾补查询串躲开保存时的改写（见 inlineImageSrc）
+      '<img src="/file-read-6530.png?v=1" alt="file-read-6530.png" />',
     );
 
     // 上传请求本身就是挂载动作：object-type / object-id 必须与目标单据一致
@@ -143,7 +149,7 @@ test('F02 反馈单传图：--object-type feedback 透传给服务端并绑定�
     assert.equal(result.fileId, 6531);
     assert.equal(result.objectType, 'feedback');
     assert.equal(result.objectId, 900);
-    assert.match(result.reference, /fileID=6531\b/);
+    assert.match(result.reference, /\/file-read-6531\.png\?v=1\b/);
 
     const [upload] = uploads(server);
     assert.equal(formField(upload.body, 'objectType'), 'feedback');
@@ -162,7 +168,7 @@ test('F03 图片引用指向附件：相对路径 + 小写扩展名，不用内�
 
     const result = singleLineJson(stdout);
     assert.equal(result.extension, 'png', '扩展名要小写、不带点');
-    assert.match(result.reference, /^<img src="\/index\.php\?m=file&f=read&t=png&fileID=6530" alt="file-read-6530\.png" \/>$/);
+    assert.equal(result.reference, '<img src="/file-read-6530.png?v=1" alt="file-read-6530.png" />');
     // 引用指向禅道里的附件，不是把图片塞进正文
     assert.ok(!/base64/.test(stdout), `输出里不该出现 base64：${stdout}`);
     assert.ok(!/data:/.test(stdout), `输出里不该出现 data: 内联数据：${stdout}`);
@@ -329,7 +335,10 @@ test('F10 顺序固定：先建单 → 再传图 → 再更新正文，回读能
     assert.equal(singleLineJson(updated.stdout).updated, true);
 
     // 4. 回读核对：正文里是图片引用（指向附件），附件挂在目标单据上
-    assert.match(server.state.bugs.get(1900).steps, /<img src="\/index\.php\?m=file&f=read&t=png&fileID=6530"/);
+    //    假服务复刻了旗舰版 8.7 的保存行为：精确等于读取地址的 src 会被改写成展示端认不出的 {png.N}，
+    //    带查询串的引用原样落库
+    assert.match(server.state.bugs.get(1900).steps, /<img src="\/file-read-6530\.png\?v=1"/);
+    assert.doesNotMatch(server.state.bugs.get(1900).steps, /\{png\.6530\}/);
     const [upload] = uploads(server);
     assert.equal(formField(upload.body, 'objectType'), 'bug');
     assert.equal(formField(upload.body, 'objectID'), '1900');
@@ -344,9 +353,58 @@ test('F10 顺序固定：先建单 → 再传图 → 再更新正文，回读能
     assert.ok(createAt < uploadAt, '先建单再传图');
     assert.ok(uploadAt < updateAt, '先传图再更新正文');
 
-    // Agent 的回读视图：追加段落的说明文字看得到（HTML 标签会被查询输出剥掉）
+    // Agent 的回读视图：追加段落的说明文字看得到（HTML 标签会被查询输出剥掉），图片引用按 fileID 留下
     const readback = await runEntryScript(['bug', '--id', '1900'], env);
     assert.equal(readback.code, 0, readback.stderr);
-    assert.match(singleLineJson(readback.stdout).body, /【补充说明 · 截图 1】/);
+    const body = singleLineJson(readback.stdout).body;
+    assert.match(body, /【补充说明 · 截图 1】/);
+    assert.match(body, /<img fileID="6530">/, '带查询串的读取地址在投影里按 fileID 归一');
+  });
+});
+
+test('F11 上传返回里没有读取地址：引用退回 GET 风格的读取地址，同样补查询串', { skip: NEEDS_CLI }, async () => {
+  const bugs = new Map([[1900, { id: 1900, title: '设备列表导出无响应', product: 101, status: 'active', steps: BUG_STEPS }]]);
+  await withMock({ bugs }, async ({ env, dir }) => {
+    const image = writeImage(dir);
+    const shim = useShim(dir, env, 'plain-id');
+    const { code, stdout, stderr } = await runEntryScript(
+      ['file-create', '--file', image, '--object-type', 'bug', '--object-id', '1900'],
+      shim.env,
+    );
+    assert.equal(code, 0, stderr);
+    const result = singleLineJson(stdout);
+    assert.equal(result.fileId, 6530);
+    assert.equal(
+      result.reference,
+      '<img src="/index.php?m=file&f=read&t=png&fileID=6530&v=1" alt="file-read-6530.png" />',
+    );
+  });
+});
+
+test('F12 旗舰版 8.7：不带查询串的读取地址会被服务端改写成坏图占位，入口脚本给的引用不会', { skip: NEEDS_CLI }, async () => {
+  await withMock({ bugs: new Map([[1900, { id: 1900, title: '设备列表导出无响应', product: 101, status: 'active', steps: BUG_STEPS, actions: [] }]]) }, async ({ server, env, dir }) => {
+    // 对照组：Agent 自己拼的「精确」读取地址（服务端展开占位后给的就是这个形态）
+    const exact = '<img src="/file-read-7001.png" alt="file-read-7001.png" />';
+    const exactFile = writePayload(dir, { steps: `${BUG_STEPS}\n\n${exact}`, expectedBody: BUG_STEPS });
+    const exactRun = await runEntryScript(['bug-update', '--id', '1900', '--mode', 'edit', '--payload-file', exactFile], env);
+    assert.equal(exactRun.code, 0, exactRun.stderr);
+    assert.match(server.state.bugs.get(1900).steps, /src="\{png\.7001\}"/, '精确读取地址经 API 保存后变成展示端认不出的占位');
+
+    // 实验组：入口脚本 file-create 给的引用
+    const image = writeImage(dir);
+    const uploaded = await runEntryScript(['file-create', '--file', image, '--object-type', 'bug', '--object-id', '1900'], env);
+    assert.equal(uploaded.code, 0, uploaded.stderr);
+    const { fileId, reference } = singleLineJson(uploaded.stdout);
+    const current = singleLineJson((await runEntryScript(['bug', '--id', '1900'], env)).stdout).body;
+    const refFile = writePayload(dir, {
+      steps: `${current}\n\n────\n【截图 1】\n${reference}`,
+      expectedBody: current,
+      appendLabel: '截图 1',
+    });
+    const refRun = await runEntryScript(['bug-update', '--id', '1900', '--payload-file', refFile], env);
+    assert.equal(refRun.code, 0, refRun.stderr);
+    const steps = server.state.bugs.get(1900).steps;
+    assert.ok(steps.includes(reference), '带查询串的引用原样落库，网页按这个地址就能直接显示');
+    assert.doesNotMatch(steps, new RegExp(`\\{png\\.${fileId}\\}`));
   });
 });

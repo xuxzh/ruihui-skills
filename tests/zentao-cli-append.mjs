@@ -537,3 +537,61 @@ test('A19 缺陷单带图更新：服务端没存住图片引用时，回读核�
     assert.doesNotMatch(server.state.bugs.get(1900).steps, /fileID=6530/, '服务端确实没存住图片引用');
   });
 });
+
+// ---------------------------------------------------------------- 补充说明时保护正文里已有的内嵌图片
+//
+// 旗舰版 8.7 的详情接口把落库的 {N.png} 占位展开成精确的读取地址 /file-read-N.png 并补 onload；
+// 追加模式要把这份原文写回去，而经 API 保存时精确读取地址会被改写成展示端认不出的 {png.N}——
+// 一次补充说明就把原有的内嵌图片全弄坏。入口脚本在写回前给读取地址补查询串躲开这个改写。
+
+/** 详情接口给的展示形态：服务端展开占位、补 onload 之后的 <img>。 */
+const SERVED_IMAGE = '<img onload="setImageSize(this,0)" src="/file-read-7001.png" alt="file-read-7001.png" />';
+const BUG_STEPS_WITH_IMAGE = `${BUG_STEPS}<p>${SERVED_IMAGE}</p>`;
+
+test('A20 缺陷单补充说明：正文里已有的内嵌图片（展示形态）写回时补查询串，不被服务端改写成坏图占位', { skip: NEEDS_CLI }, async () => {
+  await withMock({ bugs: new Map([[1900, seedBug({ steps: BUG_STEPS_WITH_IMAGE })]]) }, async ({ server, env, dir }) => {
+    const current = singleLineJson((await runEntryScript(['bug', '--id', '1900'], env)).stdout).body;
+    assert.match(current, /<img fileID="7001">/, '投影里看得见原有的图片引用');
+
+    const file = writePayload(dir, {
+      title: '设备列表导出按钮点击后无响应',
+      steps: `${normalize(BUG_STEPS)}\n<img fileID="7001">\n\n${SEPARATOR}\n${ANNOTATION}\n${ADDITION}`,
+      expectedBody: current,
+    });
+    const { code, stdout, stderr } = await runEntryScript(['bug-update', '--id', '1900', '--payload-file', file], env);
+    assert.equal(code, 0, stderr);
+    assert.equal(singleLineJson(stdout).verified, 'readback');
+
+    const steps = server.state.bugs.get(1900).steps;
+    assert.match(steps, /src="\/file-read-7001\.png\?v=1"/, '原有图片的读取地址补上查询串后原样落库');
+    assert.doesNotMatch(steps, /\{png\.7001\}/, '不能被服务端改写成展示端认不出的占位');
+    assert.ok(steps.includes(ADDITION), '追加段落照常写入');
+
+    // 回读投影：原有图片与追加文字都在
+    const after = singleLineJson((await runEntryScript(['bug', '--id', '1900'], env)).stdout).body;
+    assert.match(after, /<img fileID="7001">/);
+    assert.ok(after.includes(ADDITION));
+  });
+});
+
+test('A21 反馈单补充说明：desc 里已有的内嵌图片同样受保护', { skip: NEEDS_CLI }, async () => {
+  const desc = `${FEEDBACK_BODY}\n${SERVED_IMAGE}`;
+  await withMock({ feedbacks: new Map([[900, seedFeedback({ desc })]]) }, async ({ server, env, dir }) => {
+    const current = singleLineJson((await runEntryScript(['feedback', '--id', '900'], env)).stdout).body;
+    assert.match(current, /<img fileID="7001">/);
+
+    const file = writePayload(dir, {
+      product: 101,
+      title: '设备列表导出按钮点击后无响应',
+      desc: `${current}\n\n${SEPARATOR}\n${ANNOTATION}\n${ADDITION}`,
+      expectedBody: current,
+    });
+    const { code, stdout, stderr } = await runEntryScript(['feedback-update', '--id', '900', '--payload-file', file], env);
+    assert.equal(code, 0, stderr);
+    assert.equal(singleLineJson(stdout).verified, 'readback');
+
+    const stored = server.state.feedbacks.get(900).desc;
+    assert.match(stored, /src="\/file-read-7001\.png\?v=1"/);
+    assert.doesNotMatch(stored, /\{png\.7001\}/);
+  });
+});

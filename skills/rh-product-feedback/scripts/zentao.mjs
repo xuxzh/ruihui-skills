@@ -416,10 +416,67 @@ function assignee(value) {
  * 图片引用的归一形态：只认 fileID。服务端会补 onload/setImageSize 等属性，
  * 属性差异不改变「引用的是哪张图」，不能因此判正文不一致。
  * 认不出 fileID 的 <img> 不算图片引用：剥标签时按普通标签处理（反馈单正文是纯文本，那里原样保留）。
+ *
+ * 同一个文件在正文里有四种写法，fileID 的位置各不相同，都要认得出（为什么会有这几种见 inlineImageSrc）：
+ *   - /index.php?m=file&f=read&t=png&fileID=N   GET 风格的读取地址，fileID 在查询串里
+ *   - /file-read-N.png?v=1                      PATH_INFO 风格的读取地址（详情接口给的展示形态，可带查询串）
+ *   - {N.png} / {png.N}                         落库的占位形态（后者是经 API 保存时服务端改写出来的）
+ *   - %7BN.png%7D                               占位形态被 HTMLPurifier 编码后的样子
  */
 function canonicalImageRef(tag) {
-  const fileId = tag.match(/\bfileID\s*=\s*["']?(\d+)/i);
-  return fileId ? `<img fileID="${fileId[1]}">` : '';
+  const text = String(tag);
+  const byAttr = text.match(/\bfileID\s*=\s*["']?(\d+)/i);
+  if (byAttr) return `<img fileID="${byAttr[1]}">`;
+  const src = imageSrcOf(tag);
+  const byReadLink = src.match(/\bfile-read-(\d+)\.\w+/i);
+  if (byReadLink) return `<img fileID="${byReadLink[1]}">`;
+  let decoded = src;
+  try {
+    decoded = decodeURIComponent(src);
+  } catch {
+    // 不是合法的百分号编码，按原文认
+  }
+  const placeholder = decoded.match(/^\{\s*(?:(\d+)\.\w+|\w+\.(\d+))\s*\}$/);
+  if (placeholder) return `<img fileID="${placeholder[1] ?? placeholder[2]}">`;
+  return '';
+}
+
+/** <img> 的 src 属性值：双引号或单引号包着的都行；没有 src 给空串。 */
+function imageSrcOf(tag) {
+  const match = String(tag).match(/\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)')/i);
+  return match ? (match[1] ?? match[2] ?? '') : '';
+}
+
+/**
+ * 正文里能直接显示的图片读取地址：在服务端的读取地址末尾补一段查询串（?v=1 / &v=1）。
+ *
+ * 禅道 22.7（旗舰版 8.7）保存正文时，会把 src **精确等于**读取地址（PATH_INFO 站点是 /file-read-N.png）
+ * 的 <img> 改写成 {N.png} 占位、展示时再展开成读取地址；但经 API 保存时 api.php 把 requestType 强制成 GET，
+ * 改写出来的是 {png.N}（扩展名在前），展示端只认 {N.png}，图片就成了坏图。直接写占位形态也不行：
+ * 会先被 HTMLPurifier 把花括号编成 %7BN.png%7D。带上查询串后两边的精确匹配都不命中，地址原样落库、原样展示，
+ * 网页按 CSS 把大图缩到正文宽度（实测 1600px 的截图显示正常）。
+ */
+function inlineImageSrc(readUrl) {
+  const base = String(readUrl || '').trim();
+  if (!base || /[?&](?:amp;)?v=1(?:&|$)/.test(base)) return base;
+  // 已被 HTMLPurifier 转义过（&amp;）的地址保持转义形态，别混用两种 &
+  const amp = base.includes('&amp;') ? '&amp;' : '&';
+  return `${base}${base.includes('?') ? amp : '?'}v=1`;
+}
+
+/**
+ * 写回正文前给已有的图片读取地址补查询串，躲开服务端对精确读取地址的改写（原因见 inlineImageSrc）。
+ * 详情接口把占位展开成了精确的读取地址，原样写回一次，原有的内嵌图片就全部变成坏图。
+ * 只动 <img> 的 src，且只认两种读取地址（PATH_INFO 风格 /file-read-N.png 与 GET 风格
+ * index.php?m=file&f=read&t=png&fileID=N，都允许带站点前缀），按原格式补查询串，不改成别的格式。
+ */
+function protectImageReadLinks(html) {
+  const READ_LINK = /^(?:\S*\/)?(?:file-read-\d+\.\w+|index\.php\?m=file&(?:amp;)?f=read&(?:amp;)?(?:(?:t=\w+&(?:amp;)?fileID=\d+)|(?:fileID=\d+&(?:amp;)?t=\w+)))$/;
+  return String(html || '').replace(/<img\b[^>]*>/gi, (tag) => {
+    const src = imageSrcOf(tag);
+    if (!READ_LINK.test(src)) return tag;
+    return tag.replace(/(\bsrc\s*=\s*)(["'])[^]*?\2/i, (_, head, quote) => `${head}${quote}${inlineImageSrc(src)}${quote}`);
+  });
 }
 
 // 缺陷单的 steps 是结构化 HTML：剥掉标签、把实体与空白归一，正文才能与草稿逐字比。
@@ -2852,8 +2909,10 @@ async function cmdUpdate(kindName, env, opts) {
       return;
     }
 
-    // 写进去的正文：服务端那份当前原文原样保留 + 追加段落（追加段落单独标出来）
-    const bodyToWrite = `${current.body}\n\n${appended}`;
+    // 写进去的正文：服务端那份当前原文原样保留 + 追加段落（追加段落单独标出来）。
+    // 原文里已有的图片读取地址先补上查询串：详情接口把占位展开成了精确的读取地址，
+    // 原样写回会被服务端改写成展示端认不出的 {扩展名.文件ID}，原有的内嵌图片就全坏了（见 inlineImageSrc）。
+    const bodyToWrite = `${protectImageReadLinks(current.body)}\n\n${appended}`;
 
     // v2 详情读不到时（8.7 上官方 CLI 的 update 会卡在 autoFill 那次 GET），改直连 v2 更新接口。
     // 只在「详情是 v1 回退读到的」时启用；v2 正常时仍走官方 CLI。
@@ -3002,16 +3061,25 @@ function imageExtensionOf(file) {
   return path.extname(file).replace(/^\./, '').toLowerCase() || 'png';
 }
 
-/** 正文里用的图片引用：相对路径 + 文件 ID，不内联 base64。 */
-function buildReference(fileId, ext) {
-  return `<img src="/index.php?m=file&f=read&t=${ext}&fileID=${fileId}" alt="file-read-${fileId}.${ext}" />`;
+/** 正文里用的图片引用：服务端的读取地址 + 文件 ID，不内联 base64。读取地址末尾补查询串，见 inlineImageSrc。 */
+function buildReference(fileId, ext, readUrl) {
+  const readLink = String(readUrl || '').trim() || `/index.php?m=file&f=read&t=${ext}&fileID=${fileId}`;
+  return `<img src="${inlineImageSrc(readLink)}" alt="file-read-${fileId}.${ext}" />`;
 }
 
 /** 上传返回的文件标识：CLI 把服务端的 file 对象放在 data.file 里（实测）。 */
 function fileIdOf(data) {
   const file = data && typeof data === 'object' ? data.file ?? data : {};
-  const id = file?.id ?? data?.fileID ?? String(file?.url ?? '').match(/fileID=(\d+)/)?.[1];
+  const byUrl = String(file?.url ?? '').match(/fileID=(\d+)|file-read-(\d+)/);
+  const id = file?.id ?? data?.fileID ?? byUrl?.[1] ?? byUrl?.[2];
   return id === undefined || id === null || id === '' ? '' : String(id);
+}
+
+/** 上传返回里服务端自己生成的读取地址（PATH_INFO 站点是 /file-read-N.png）：有就用它，没有给空串。 */
+function readUrlOf(data) {
+  const file = data && typeof data === 'object' ? data.file ?? data : {};
+  const url = file?.url ?? data?.url ?? data?.readUrl;
+  return typeof url === 'string' ? url.trim() : '';
 }
 
 /** 上传结果不确定：不重传（上传没有幂等键，重复会多出附件），交回终端用户。 */
@@ -3076,7 +3144,7 @@ async function cmdFileCreate(env, opts) {
       objectType,
       objectId: Number(objectId),
       extension,
-      reference: buildReference(fileId, extension),
+      reference: buildReference(fileId, extension, readUrlOf(payload.data)),
     })
   );
 }

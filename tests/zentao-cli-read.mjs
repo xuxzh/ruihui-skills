@@ -172,3 +172,33 @@ test('R11 全局旗标写错：按用法错误退 2，不查禅道', { skip: NEE
     assert.equal(server.state.calls.filter((c) => c.path.startsWith('/api.php/v2/')).length, 0, '参数不对时不该查禅道');
   });
 });
+
+test('R12 详情投影：正文里的图片引用不管哪种写法都按 fileID 留下（展示形态 / 落库占位 / 被编码的占位）', { skip: NEEDS_CLI }, async () => {
+  const steps = [
+    '<p>导出无响应</p>',
+    // 详情接口的展示形态：占位已展开成读取地址、补了 onload
+    '<p><img onload="setImageSize(this,0)" src="/file-read-7001.png" alt="file-read-7001.png" /></p>',
+    // 入口脚本写的引用（带查询串）
+    '<p><img src="/file-read-6530.png?v=1" alt="file-read-6530.png" /></p>',
+    // 落库占位的两种顺序，以及被 HTMLPurifier 编码后的样子
+    '<p><img src="{6999.png}" alt="file-read-6999.png" /></p>',
+    '<p><img src="{png.6805}" alt="file-read-6805.png" /></p>',
+    '<p><img src="%7B7059.png%7D" alt="file-read-7059.png" /></p>',
+    // 不是禅道文件引用的图片：不归一，剥标签时按普通标签处理
+    '<p><img src="/data/upload/1/x.png" /></p>',
+  ].join('');
+  const bugs = new Map([[1900, { id: 1900, title: '设备列表导出无响应', product: 101, status: 'active', steps }]]);
+  const feedbacks = new Map([[900, { id: 900, title: '导出无响应', product: 101, status: 'active', type: 'bug', openedBy: ACCOUNT, desc: '<p>导出无响应</p><p><img src="{7001.png}" alt="file-read-7001.png" /></p>' }]]);
+  await withMock({ bugs, feedbacks }, async ({ env }) => {
+    const bug = await runEntryScript(['bug', '--id', '1900'], env);
+    assert.equal(bug.code, 0, bug.stderr);
+    const body = JSON.parse(bug.stdout.trim()).body;
+    for (const id of ['7001', '6530', '6999', '6805', '7059']) assert.match(body, new RegExp(`<img fileID="${id}">`), `文件 ${id} 的引用要留下`);
+    assert.equal([...body.matchAll(/<img fileID="(\d+)">/g)].map((m) => m[1]).join(','), '7001,6530,6999,6805,7059');
+    assert.doesNotMatch(body, /data\/upload/, '不是禅道文件引用的图片按普通标签剥掉');
+
+    const feedback = await runEntryScript(['feedback', '--id', '900'], env);
+    assert.equal(feedback.code, 0, feedback.stderr);
+    assert.match(JSON.parse(feedback.stdout.trim()).body, /<img fileID="7001">/);
+  });
+});
