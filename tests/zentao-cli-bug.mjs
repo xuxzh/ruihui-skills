@@ -353,3 +353,16 @@ test('B16 回读没有 actions（真实 CLI 0.4.4 形状）：openedBy / openedD
     assert.equal(readsOf(server, 1900).length, 1, '写入后要按返回的编号回读一次');
   });
 });
+
+test('B17 服务端不返回分页信息：查重基线逐页读全，正常建单', { skip: NEEDS_CLI }, async () => {
+  // 用户实际卡住的路径：建单前拍基线，缺陷列表 --all 报 E2008，整条被拒建。
+  await withMock({ bugs: manyBugs(250), pagingNoPagerProducts: [101] }, async ({ server, env, dir }) => {
+    const file = writePayload(dir, bugPayload());
+    const { code, stdout, stderr } = await runEntryScript(['bug-create', '--payload-file', file], env);
+    assert.equal(code, 0, stderr);
+
+    const result = singleLineJson(stdout);
+    assert.equal(result.ok, true, '基线读全后建单应正常走完');
+    assert.equal(creates(server).length, 1, '创建请求只能发一次');
+  });
+});

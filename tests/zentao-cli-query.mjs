@@ -395,3 +395,29 @@ test('Q16 反馈列表第一次请求返回全局记录：先预热一次，再�
     },
   );
 });
+
+test('Q17 服务端不返回分页信息：逐页读全，不把第 1 页当全部', { skip: NEEDS_CLI }, async () => {
+  // 复刻真实实例：缺陷列表响应没有 pager，CLI 的 --all 报 E2008「未返回分页信息」；
+  // 单页请求仍能读，入口脚本应改走逐页读取，而不是整条失败或只读第 1 页。
+  await withMock(
+    (state) => {
+      seedManyBugs(state, 250);
+      state.pagingNoPagerProducts = [101];
+    },
+    async ({ server, env }) => {
+      const { code, stdout, stderr } = await runEntryScript(['bugs', '--product', '101'], env);
+      assert.equal(code, 0, stderr);
+      assert.match(stdout, /^# 缺陷（产品 101 可见 250 条，已扫 250 条，只列前 10 条）$/m);
+      assert.match(stdout, /^1901\t批量缺陷 1\t/m);
+      assert.doesNotMatch(stdout, /覆盖不完整/);
+      // 请求轨迹：先 --all（默认 20 条一页）失败，再按 100 条一页读到短页为止
+      const calls = bugListCalls(server).map((call) => [call.query.recPerPage, call.query.pageID]);
+      assert.deepEqual(calls, [
+        ['20', '1'],
+        ['100', '1'],
+        ['100', '2'],
+        ['100', '3'],
+      ]);
+    },
+  );
+});

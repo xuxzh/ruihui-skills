@@ -120,6 +120,9 @@ export function createMockApiState(overrides = {}) {
     pagingStuckProducts: [],
     // 这些产品的列表接口从第 2 页起原样返回第 1 页（同一页内容重复，CLI 报同一条 E2008）
     pagingRepeatProducts: [],
+    // 这些产品的列表响应不带 pager：CLI 的 --all 报 E2008「未返回分页信息」，
+    // 单页请求仍能返回数据（CLI 自己补 meta）；入口脚本应逐页读全
+    pagingNoPagerProducts: [],
     // 请求这个产品的列表，服务端却返回另一个产品的记录（复刻真实实例：请求产品 29 的反馈列表，
     // 回来的记录 product 字段是 1）——入口脚本靠 product 字段做归属校验，不能当成本产品的记录
     foreignProductLists: {},
@@ -172,6 +175,12 @@ function listBody(key, items, query) {
 function productListBody(state, key, items, query, productId) {
   const pageID = Math.max(1, Number(query.pageID) || 1);
   const recPerPage = Math.min(MOCK_PAGE_SIZE, Math.max(1, Number(query.recPerPage) || MOCK_PAGE_SIZE));
+  if (state.pagingNoPagerProducts.map(Number).includes(Number(productId))) {
+    // 单页请求仍按服务端实际页大小返回数据，只是没有 pager；入口脚本要逐页读到短页
+    const size = Math.min(100, Math.max(1, Number(query.recPerPage) || MOCK_PAGE_SIZE));
+    const start = (pageID - 1) * size;
+    return { [key]: items.slice(start, start + size) };
+  }
   if (pageID > 1 && state.pagingStuckProducts.map(Number).includes(Number(productId))) {
     return { [key]: [], pager: { pageID: 1, recPerPage, recTotal: 0 } };
   }

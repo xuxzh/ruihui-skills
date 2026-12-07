@@ -810,21 +810,85 @@ function listFilterArgs(opts) {
 }
 
 /**
- * 服务端分页不前进：--all 遍历时会整条失败。CLI 自己的分页保护报 E2008 并写明「分页未向前推进」，
- * 覆盖两种情况——请求的页码与服务端回的页码不一致、以及相邻两页内容完全相同。
- * 实测：某台 max 8.2 实例的产品反馈列表从第 2 页起返回空集并把 pageID 钳回 1。
- * 先按错误码筛（别的 E2008 是普通服务端错误，不能当分页问题退回重读），再用信息确认是哪一种。
+ * 服务端分页缺陷有两条 E2008 文案，恢复方式不同：
+ * - 「分页未向前推进」：相邻页重复 / 页码被钳回，第 2 页起不可信，只能读第 1 页。
+ * - 「未返回分页信息」：响应缺 pager（深翻页时偶发空响应也算这一条），单页请求仍能读；
+ *   逐页读到短页为止，可以拿全量。
+ * 先按错误码筛（别的 E2008 是普通服务端错误，不能当分页问题退回重读），再按文案分类。
  */
-function isPagingStuck(err) {
-  if (String(err?.cliCode || '') !== '2008') return false;
-  return /分页未向前推进/.test(String(err?.message || ''));
+function pagingFailure(err) {
+  if (String(err?.cliCode || '') !== '2008') return '';
+  const message = String(err?.message || '');
+  if (/未返回分页信息/.test(message)) return 'no-pager';
+  if (/分页未向前推进/.test(message)) return 'stuck';
+  return '';
+}
+
+// 逐页读全：服务端不返回分页信息时，--all 会整条失败；单页请求仍能读，按页读到短页为止。
+// 页大小用 100：真实实例上 1907 条缺陷从 96 次请求降到 20 次，深翻页触发服务端偶发空响应的概率也跟着降。
+const MANUAL_PAGE_SIZE = 100;
+const MANUAL_PAGE_RETRIES = 2;
+const MANUAL_PAGE_MAX = 500;
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function scanByPages(args, env) {
+  const rows = [];
+  let fetched = 0;
+  let total = null;
+  let complete = false;
+  let reason = '';
+  let page = 1;
+  for (; page <= MANUAL_PAGE_MAX; page++) {
+    let payload = null;
+    let lastError = null;
+    for (let attempt = 0; attempt <= MANUAL_PAGE_RETRIES; attempt++) {
+      try {
+        payload = await runCli([...args, '--page', String(page), '--page-size', String(MANUAL_PAGE_SIZE)], env);
+        break;
+      } catch (err) {
+        lastError = err;
+        if (attempt < MANUAL_PAGE_RETRIES) await sleep(250);
+      }
+    }
+    if (!payload) {
+      // 第 1 页都读不到：列表本身不可读，如实失败，别拿空基线去建单
+      if (page === 1) throw lastError;
+      reason = `服务端未返回分页信息（逐页读取在第 ${page} 页中断）`;
+      break;
+    }
+    const pageRows = rowsOf(payload.data);
+    const pageFetched = Number(payload.meta?.fetched ?? pageRows.length);
+    const pageSize = Number(payload.meta?.pageSize) || MANUAL_PAGE_SIZE;
+    const rawTotal = payload.meta?.total;
+    if (total === null && rawTotal !== null && rawTotal !== undefined && Number.isFinite(Number(rawTotal))) {
+      total = Number(rawTotal);
+    }
+    rows.push(...pageRows);
+    fetched += pageFetched;
+    // CLI 对单页请求会给出 hasMore；没有 pager 时为 null，只能靠「短页」判断结束
+    if (payload.meta?.hasMore === false || pageFetched < pageSize) {
+      complete = true;
+      break;
+    }
+    if (total !== null && fetched >= total) {
+      complete = true;
+      break;
+    }
+  }
+  if (!complete && !reason) reason = `服务端未返回分页信息（逐页读取超过 ${MANUAL_PAGE_MAX} 页）`;
+  return { payload: { data: rows, meta: { fetched, total: total ?? fetched } }, complete, reason };
 }
 
 /**
  * 读一个列表命令的全量：--all 翻完所有页，返回
  * { rows, scanned, total, foreign, complete, reason }。
- * 服务端分页不前进时不整条失败，退回只读第 1 页；拿到的记录照常用，但这次扫描算不完整——
- * 第 1 页不是全部，不能当成全部说出去。
+ * 服务端分页缺陷不整条失败：
+ * - 分页不前进（第 2 页起不可信）→ 只读第 1 页，扫描算不完整；
+ * - 未返回分页信息（单页仍可读）→ 逐页读全，读到短页为止。
+ * 第 1 页不是全部时不能当成全部说出去。
  *
  * 回退取回的记录还要做归属校验：请求的是产品 / 项目 X，回来的记录归属字段不是 X，就不是它的记录。
  * 实测某台 max 8.2 实例上请求产品 29 的反馈列表会返回 product=1 的记录，照用会把别的产品的数据
@@ -868,7 +932,12 @@ async function runListScan(args, scopeId, env, scopeKey = 'product') {
   try {
     return scanOf(await runCli([...args, '--all'], env), true, '');
   } catch (err) {
-    if (!isPagingStuck(err)) throw err;
+    const mode = pagingFailure(err);
+    if (!mode) throw err;
+    if (mode === 'no-pager') {
+      const pages = await scanByPages(args, env);
+      return scanOf(pages.payload, pages.complete, pages.reason);
+    }
     const first = await runCli([...args, '--page', '1'], env);
     return scanOf(first, false, '服务端分页未向前推进');
   }

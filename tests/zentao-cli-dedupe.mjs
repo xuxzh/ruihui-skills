@@ -271,3 +271,28 @@ test('D12 服务端返回别的产品的记录：不算进覆盖范围，也不�
     },
   );
 });
+
+test('D13 服务端不返回分页信息：查重逐页读全，不谎报覆盖不完整', { skip: NEEDS_CLI }, async () => {
+  await withMock(
+    (state) => {
+      seedBug(state, { id: 1945, title: '语言切换功能失效' });
+      for (let i = 0; i < 249; i++) seedBug(state, { id: 3000 + i, title: `无关缺陷 ${i + 1}` });
+      state.pagingNoPagerProducts = [101];
+    },
+    async ({ env }) => {
+      const { code, stdout, stderr } = await runEntryScript(
+        ['dup', '--kind', 'bug', '--product', '101', '--title', '语言切换功能失效'],
+        env,
+      );
+      assert.equal(code, 0, stderr);
+      assert.match(stdout, /^# 覆盖范围：在你可见的 250 条缺陷中/m);
+      assert.doesNotMatch(stdout, /覆盖不完整/);
+      assert.doesNotMatch(stdout, /基线不完整/);
+      const contract = contractOf(stdout);
+      assert.equal(contract.complete, true);
+      assert.equal(contract.scanned, 250);
+      assert.equal(contract.total, 250);
+      assert.equal(contract.baseline.length, 250);
+    },
+  );
+});
