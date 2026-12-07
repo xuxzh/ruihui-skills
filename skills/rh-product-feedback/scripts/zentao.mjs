@@ -412,6 +412,25 @@ async function cmdProjects(env, opts) {
   for (const project of projects) out([cell(project.id), cell(project.name), cell(project.status)].join('\t'));
 }
 
+/** 按账号或姓名找用户：把「景勇」映射成 jingyong，建单指派时不用让终端用户自己去查。 */
+async function cmdUsers(env, opts) {
+  const wanted = String(opts.match ?? '').trim();
+  if (!wanted) throw usage('node zentao.mjs users --match <账号或姓名关键词>');
+  const users = rowsOf((await readAll(['user', 'list', '--fields', USER_FIELDS], env)).data);
+  const needle = wanted.toLowerCase();
+  const hits = users.filter((user) =>
+    [user.account, user.realname].some((value) => String(value ?? '').toLowerCase().includes(needle))
+  );
+  out(`# 用户（匹配「${wanted}」，命中 ${hits.length} 个）`);
+  for (const user of hits) {
+    let status = '可用';
+    if (String(user.deleted) === '1') status = '已删除';
+    else if (String(user.locked ?? '') !== '') status = '已锁定';
+    out([cell(user.account), cell(user.realname), status, cell(user.last)].join('\t'));
+  }
+  if (!hits.length) out('# 没找到：换账号或姓名的关键词再试');
+}
+
 // ---------------------------------------------------------------- 单据（列表与详情）
 
 // 列表默认只打十行：再多的单据一次倒进上下文也是白搭，要更多让他显式加 --limit
@@ -1229,6 +1248,7 @@ async function cmdIssue(env, opts) {
 const COMMANDS = {
   products: { run: cmdProducts, options: [] },
   projects: { run: cmdProjects, options: ['product'] },
+  users: { run: cmdUsers, options: ['match'] },
   bugs: { run: cmdBugs, options: ['product', 'status', 'match', 'limit'] },
   feedbacks: { run: cmdFeedbacks, options: ['product', 'status', 'match', 'limit'] },
   issues: { run: cmdIssues, options: ['project', 'match', 'limit'] },
@@ -1709,8 +1729,9 @@ function reportCreateUncertain(kindName, message, extra = {}) {
  * 结果不确定（超时 / 断连 / 读不懂响应）时，先查该产品 / 项目这类单据的列表，只认
  * 「查重基线之外 + 唯一 + 回读完全一致」的那条；认不准就报未确认。
  * 基线本身不完整（只读到第 1 页）时这条判据不成立：直接报未确认，不拿不完整的扫描当依据。
+ * 创建回执 2008 时传 rethrowIfNoMatch：确认没有新记录就抛原错误，不把普通校验失败误报成未确认。
  */
-async function confirmCreateByQuery(kindName, env, payload, ctx, baseline, why) {
+async function confirmCreateByQuery(kindName, env, payload, ctx, baseline, why, { rethrowIfNoMatch = null } = {}) {
   const kind = CREATE_KINDS[kindName];
   const container = kind.containerOf(payload);
   if (!baseline.complete || baseline.foreign.count) {
@@ -1769,6 +1790,8 @@ async function confirmCreateByQuery(kindName, env, payload, ctx, baseline, why) 
     );
     return;
   }
+  // 调用方明确知道「没找到就按原错误失败」时（创建回执 2008），不再报未确认
+  if (rethrowIfNoMatch) throw rethrowIfNoMatch;
   reportCreateUncertain(
     kindName,
     `${why}；重查${kind.containerNoun} ${container} 也没找到与载荷一致的新记录，这条${kind.noun}是否建成未确认。不要重发，先向终端用户核实。`,
@@ -1808,9 +1831,20 @@ async function cmdCreate(kindName, env, opts) {
       // 只发一次：禅道创建没有幂等键，重发就是两条记录
       created = await runCli(kind.createArgs(file), env);
     } catch (err) {
-      if (!cliOutcomeUnknown(err)) throw err;
-      await confirmCreateByQuery(kindName, env, payload, ctx, baseline, `创建请求结果不确定（${err.message}）`);
-      return;
+      if (cliOutcomeUnknown(err)) {
+        await confirmCreateByQuery(kindName, env, payload, ctx, baseline, `创建请求结果不确定（${err.message}）`);
+        return;
+      }
+      if (String(err?.cliCode || '') === '2008') {
+        // 2008 是服务端错误：可能根本没写，也可能已落库但回执 / 后置动作报错。
+        // 先按基线复查：找到匹配的新记录就按成功交付；确认没有才把原错误抛出，
+        // 不把普通的校验失败误报成「是否新建未确认」。
+        await confirmCreateByQuery(kindName, env, payload, ctx, baseline, `创建请求报错（${err.message}）`, {
+          rethrowIfNoMatch: err,
+        });
+        return;
+      }
+      throw err;
     }
 
     const id = Number(kind.recordOf(created)?.id);
@@ -3455,6 +3489,7 @@ const HELP = `禅道入口脚本（rh-product-feedback）
        dup --kind issue --project <项目ID> --title <标题>
                                         查重扫描：列候选，最后一行 JSON 带 baseline
   qd --product <产品ID或名称>            产品 QD：账号、姓名、账号状态（已删除 / 已锁定 / 可用）、最后登录
+  users --match <账号或姓名>             找用户：命中账号 / 姓名，列出账号、姓名、状态、最后登录
 
 写（载荷只走文件或非正文短参数；正文与批量均经脚本护栏与写后回读）：
   bug-create --payload-file <路径>                 建缺陷单：只发一次 → 回读核对

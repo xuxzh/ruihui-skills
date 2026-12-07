@@ -333,7 +333,7 @@ node <技能目录>/scripts/zentao.mjs bug-create --payload-file /tmp/rh-zentao-
 
 用户说「以后提 bug 默认不指派」「默认都指给张三」时，把值合并写进偏好文件的 `bugAssignee`（别覆盖文件里已有的 `defaultProduct`），回读复核后告知用户。取值含义与生效顺序见 [setup.md](setup.md)「默认负责人」。
 
-随包默认是不指派（`bugAssignee` 为 `""`）；配成 `"qd"` 时才由产品 QD 承接——交给谁先用 `node <技能目录>/scripts/zentao.mjs qd --product <产品ID>` 查（账号、姓名、账号状态、最后登录），承接结果以回读到的 `assignedTo` 为准。
+随包默认是不指派（`bugAssignee` 为 `""`）；配成 `"qd"` 时才由产品 QD 承接——交给谁先用 `node <技能目录>/scripts/zentao.mjs qd --product <产品ID>` 查（账号、姓名、账号状态、最后登录），承接结果以回读到的 `assignedTo` 为准。用户只给姓名时，用 `node <技能目录>/scripts/zentao.mjs users --match <姓名>` 解析成账号；命中多个再让用户挑。
 
 ### 默认产品
 

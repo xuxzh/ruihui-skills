@@ -36,6 +36,7 @@ metadata:
 ```bash
 node <技能目录>/scripts/zentao.mjs products                        # 当前账号可见的产品（编号、名称、QD）
 node <技能目录>/scripts/zentao.mjs qd --product 1                  # 产品 QD：账号、姓名、账号状态、最后登录
+node <技能目录>/scripts/zentao.mjs users --match 景勇              # 按姓名 / 账号找用户（建单指派用）
 node <技能目录>/scripts/zentao.mjs projects --product 29           # 产品的项目
 node <技能目录>/scripts/zentao.mjs bugs --product 29 --match 导出   # 缺陷列表（客户端筛选）
 node <技能目录>/scripts/zentao.mjs bug --id 1936                   # 缺陷详情
@@ -134,7 +135,7 @@ node <技能目录>/scripts/zentao.mjs issue-create    --payload-file /tmp/rh-ze
 - 缺陷单的 `bug-create` 输出一行 JSON：`{"ok":true,"kind":"bug","id":1945,"title":"…","status":"active","assignedTo":"","assigneeSource":"package","openedBy":"<账号>","url":"<禅道 Web 地址>/bug-view-1945.html","verified":"readback"}`——脚本写完自己按编号回读核对，`verified` 说明结论来自回读（`readback`）还是超时后的查询核实（`query`）；回读对不上 → `ok:false` + `created:true` + `mismatches`，**不要重建**；`uncertain:true` → 按「结果不确定」处理（见 2.6）。
 - 项目问题的载荷（`objectID` / `title` / `type` / `severity` 等）、草稿声明行与回读见 [references/workflow.md](references/workflow.md) 的 F1c；`owner` 由脚本填当前账号，`type` 必须是 8 项枚举之一。
 - 字段名与枚举见 [references/zentao-cli.md](references/zentao-cli.md)，两条路径的差异见 [3. 反馈单与缺陷单的差异](#3-反馈单与缺陷单的差异)。
-- **缺陷单的负责人按「终端用户明说 > 本机默认 > 随包默认 > 代码兜底」解析**，随包默认是**不指派**（`""`），代码兜底是**产品 QD**。终端用户明说指派给谁 → 载荷写 `assignedTo`；否则**不要写这个字段**，由入口脚本按配置补（`""` 不指派 / `"qd"` 不带该字段、交给产品 QD / 账号名指给该账号）。生效值是产品 QD 时，用 `qd --product <产品ID>` 查承接人（账号、姓名、账号状态），草稿里具名写。配置见 [references/setup.md](references/setup.md)「默认负责人」。
+- **缺陷单的负责人按「终端用户明说 > 本机默认 > 随包默认 > 代码兜底」解析**，随包默认是**不指派**（`""`），代码兜底是**产品 QD**。终端用户明说指派给谁 → 载荷写 `assignedTo`；只给姓名时先用 `users --match <姓名>` 解析成账号，命中多个再让他挑，不猜；否则**不要写这个字段**，由入口脚本按配置补（`""` 不指派 / `"qd"` 不带该字段、交给产品 QD / 账号名指给该账号）。生效值是产品 QD 时，用 `qd --product <产品ID>` 查承接人（账号、姓名、账号状态），草稿里具名写。配置见 [references/setup.md](references/setup.md)「默认负责人」。
 - **反馈单的字段**：`feedbackBy`（反馈者）**由入口脚本显式填当前禅道账号**——这台实例的禅道**不自动记录反馈者**（实测 `feedbackBy` 恒为空），不显式填就永远没有反馈者；`source` / `module` **不填**；`product` 必须写**整数**（字符串形态会被服务端静默忽略）；`desc` 是**纯文本**描述，不写 HTML 标签。`feedback-create` 同样只发一次、写完自己回读核对（产品、标题、完整正文、反馈者、创建者字段），输出 `feedbackBy` / `openedBy` / `submitterIsCurrentAccount` 与 `verified`，失败形态与缺陷单一致。
 - 给了截图 → 建单成功后按 [6](#6-正文带图片) 传图并更新正文。
 

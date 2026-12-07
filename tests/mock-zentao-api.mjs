@@ -111,6 +111,8 @@ export function createMockApiState(overrides = {}) {
     feedbackV2PutFails: false,
     // 创建接口挂住不返回：'ghost' = 没落库，'persist' = 已落库（等同标题带 __TIMEOUT__）
     createHang: '',
+    // 创建落库后回执业务失败（复刻「已写进去但回执 2008」）
+    createFailsAfterPersist: false,
     // 删除接口一律业务失败（模拟没有删除权限）
     deleteFails: false,
     // 允许直接关闭 active 状态的缺陷（默认拒绝，复刻多数禅道工作流「先解决再关闭」）
@@ -614,6 +616,7 @@ function route(state, req, pathname, query, token, payload) {
     const result = createBug(state, account, payload);
     if (result.fail) return { body: { status: 'fail', message: result.fail } };
     if (result.persist) state.bugs.set(result.record.id, result.record);
+    if (state.createFailsAfterPersist) return { body: { status: 'fail', message: '创建后置动作失败' } };
     if (result.hang) return { hang: true };
     return { body: { bug: result.record } };
   }

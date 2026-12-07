@@ -366,3 +366,28 @@ test('B17 服务端不返回分页信息：查重基线逐页读全，正常建�
     assert.equal(creates(server).length, 1, '创建请求只能发一次');
   });
 });
+
+test('B18 创建已落库但回执 2008：先查基线，找到新记录按成功交付，不重发', { skip: NEEDS_CLI }, async () => {
+  await withMock({ createFailsAfterPersist: true }, async ({ server, env, dir }) => {
+    const file = writePayload(dir, bugPayload({ title: '创建后回执报错的缺陷' }));
+    const { code, stdout, stderr } = await runEntryScript(['bug-create', '--payload-file', file], env);
+    assert.equal(code, 0, stderr);
+
+    const result = singleLineJson(stdout);
+    assert.equal(result.ok, true);
+    assert.equal(result.verified, 'query', '回执失败但基线复查找到了新记录');
+    assert.equal(creates(server).length, 1, '创建请求只能发一次');
+  });
+});
+
+test('B19 创建回执 2008 且没落库：确认没有新记录后抛原错误，不误报未确认', { skip: NEEDS_CLI }, async () => {
+  await withMock({ failPaths: ['/api.php/v2/bugs'] }, async ({ server, env, dir }) => {
+    const file = writePayload(dir, bugPayload({ title: '服务端拒绝创建的缺陷' }));
+    const { code, stdout, stderr } = await runEntryScript(['bug-create', '--payload-file', file], env);
+    assert.equal(code, 1);
+    assert.match(stderr, /2008|服务端拒绝/);
+    assert.doesNotMatch(stdout, /"uncertain":true/);
+    assert.equal(server.state.bugs.size, 0, '没落库');
+    assert.equal(creates(server).length, 1, '只尝试一次，不重发');
+  });
+});

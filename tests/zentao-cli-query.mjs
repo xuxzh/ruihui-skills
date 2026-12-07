@@ -438,3 +438,31 @@ test('Q18 换令牌偶发 200 无 token：重试后继续，不中断', { skip: 
     },
   );
 });
+
+test('Q19 users --match：按姓名 / 账号命中，输出账号、姓名、状态、最后登录', { skip: NEEDS_CLI }, async () => {
+  await withMockApi(
+    {
+      tag: 'rh-cli-query',
+      users: [
+        { account: 'jingyong', realname: '景勇', deleted: '0', locked: '', last: '2026-12-07 17:23:07' },
+        { account: 'majiawei', realname: '马嘉炜', deleted: '0', locked: '', last: '' },
+      ],
+    },
+    async ({ env }) => {
+      const byName = await runEntryScript(['users', '--match', '景勇'], env);
+      assert.equal(byName.code, 0, byName.stderr);
+      assert.match(byName.stdout, /^# 用户（匹配「景勇」，命中 1 个）$/m);
+      assert.match(byName.stdout, /^jingyong\t景勇\t可用\t/m);
+      assert.doesNotMatch(byName.stdout, /majiawei/);
+
+      const byAccount = await runEntryScript(['users', '--match', 'jing'], env);
+      assert.equal(byAccount.code, 0, byAccount.stderr);
+      assert.match(byAccount.stdout, /^jingyong\t景勇\t可用\t/m);
+
+      const none = await runEntryScript(['users', '--match', '不存在'], env);
+      assert.equal(none.code, 0, none.stderr);
+      assert.match(none.stdout, /命中 0 个/);
+      assert.match(none.stdout, /没找到/);
+    },
+  );
+});

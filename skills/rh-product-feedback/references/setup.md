@@ -346,6 +346,7 @@ ZENTAO_PASSWORD=<你的禅道密码>
 ```bash
 node <技能目录>/scripts/zentao.mjs products                                   # 当前账号可见的产品（编号、名称、QD；选品范围）
 node <技能目录>/scripts/zentao.mjs qd --product 29                            # 产品 QD：账号、姓名、账号状态、最后登录
+node <技能目录>/scripts/zentao.mjs users --match 景勇                         # 按姓名 / 账号找用户（建单指派用）
 node <技能目录>/scripts/zentao.mjs projects --product 29                      # 某个产品下面的项目
 node <技能目录>/scripts/zentao.mjs bugs --product 29 --match 导出             # 缺陷列表
 node <技能目录>/scripts/zentao.mjs feedback --id 421                          # 反馈详情
