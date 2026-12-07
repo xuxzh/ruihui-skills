@@ -4,7 +4,7 @@
 
 | 技能 | 版本 | 说明 |
 | --- | --- | --- |
-| [`rh-product-feedback`](skills/rh-product-feedback) | [0.15.2](CHANGELOG.md#0152---2026-12-07) | 产品反馈助手：用自然语言把 Bug / 需求 / 优化建议提交到禅道——明确要 Bug 时直接建**正式缺陷单**（进开发流程），项目推进中的障碍登记成**项目问题**，其余建**反馈单**；三条路径都支持查询、解释处理进度、补充说明、正文带图，以及**解决 / 关闭 / 激活、改派与字段编辑（含批量）**；接入只走官方禅道 CLI，第一次接入时引导你装 CLI 与写本人凭据 |
+| [`rh-product-feedback`](skills/rh-product-feedback) | [0.15.3](CHANGELOG.md#0153---2026-12-07) | 产品反馈助手：用自然语言把 Bug / 需求 / 优化建议提交到禅道——明确要 Bug 时直接建**正式缺陷单**（进开发流程），项目推进中的障碍登记成**项目问题**，其余建**反馈单**；三条路径都支持查询、解释处理进度、补充说明、正文带图，以及**解决 / 关闭 / 激活、改派与字段编辑（含批量）**；接入只走官方禅道 CLI，第一次接入时引导你装 CLI 与写本人凭据 |
 
 ## 业务用户：装完技能，一句话接入
 
@@ -96,7 +96,7 @@ cp -r skills/rh-product-feedback ~/.agents/skills/       # pi
 
 ## 能力边界
 
-当前版本（[v0.15.2](https://github.com/xuxzh/ruihui-skills/releases/tag/v0.15.2)）的能力与限制：
+当前版本（[v0.15.3](https://github.com/xuxzh/ruihui-skills/releases/tag/v0.15.3)）的能力与限制：
 
 - **接入通道是官方禅道 CLI**（0.12.0 起）：此前的随包直连脚本与宿主里的禅道 MCP 工具已下线。旧版机器按 [`docs/quick-start.md`](docs/quick-start.md) 的「重装 / 更新」走一遍即可：同一段提示词，Agent 自己判版本、自己清残留，不用业务用户做任何选择。
 

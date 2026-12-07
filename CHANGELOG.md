@@ -9,15 +9,22 @@
 
 ## [Unreleased]
 
+## [0.15.3] - 2026-12-07
+
+**升级须做**：本机技能目录里的 `rh-product-feedback` 要按「快速开始」的「重装 / 更新」走一遍（或直接用仓库的 `skills/rh-product-feedback/` 覆盖），否则提 bug 链路的令牌重试、查重单扫、建单回执 2008 复查与 `users --match` 仍是旧行为。
+
 ### 修复
 
-- 提 bug 全链路补上可恢复点：
+- 提 bug 全链路补上可恢复点，遇到偶发失败不用重来：
   - 换令牌偶发 HTTP 200 不带 token：只读重试 2 次；400/401/403 不重试，避免锁号
   - 产品 / 项目 / 用户列表也走分页兜底；`--all` 只对超时 / 断连 / 响应看不懂重试一次，业务错误不重试
   - 查重只扫一次全量，标题匹配在客户端做；少一次全量翻页，就少一半失败面
   - 建单后回读、更新写前复核 / 写后回读偶发失败都重试一次；更新已落库但回读失败时改走只读核实，不再抛错让调用方以为没写进去
 - 建单回执 `2008` 不再直接判失败：先按基线复查，找到匹配的新记录按成功交付；确认没有才抛原错误（普通校验失败不会被误报成「未确认」）
-- 新增 `users --match <账号或姓名>`：把「景勇」解析成 `jingyong`，建单指派不用再让用户自己查账号
+- 新增 `users --match <账号或姓名>`：把「景勇」解析成 `jingyong`，建单指派不用再让用户自己查账号；命中多个会列出来让人挑
+
+### 变更
+
 - 测试侧：Q18（换令牌 200 无 token 重试）、D04 加「只扫一次」断言、A22（更新后回读失败仍判成功且不重放）、B18 / B19（创建落库后回执 2008 / 没落库）、Q19（users --match）
 
 ## [0.15.2] - 2026-12-07
@@ -261,7 +268,8 @@
 - 写入结果不确定时先查后报，同一份内容不重复创建（禅道创建没有幂等键）
 - 边界写进技能：写入经禅道 MCP 的共享身份，单据留痕在该账号名下；附件上传、关闭、删除、指派不开放
 
-[Unreleased]: https://github.com/xuxzh/ruihui-skills/compare/v0.15.2...HEAD
+[Unreleased]: https://github.com/xuxzh/ruihui-skills/compare/v0.15.3...HEAD
+[0.15.3]: https://github.com/xuxzh/ruihui-skills/compare/v0.15.2...v0.15.3
 [0.15.2]: https://github.com/xuxzh/ruihui-skills/compare/v0.15.1...v0.15.2
 [0.15.1]: https://github.com/xuxzh/ruihui-skills/compare/v0.15.0...v0.15.1
 [0.15.0]: https://github.com/xuxzh/ruihui-skills/compare/v0.14.0...v0.15.0
