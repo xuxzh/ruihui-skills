@@ -421,3 +421,20 @@ test('Q17 服务端不返回分页信息：逐页读全，不把第 1 页当全�
     },
   );
 });
+
+test('Q18 换令牌偶发 200 无 token：重试后继续，不中断', { skip: NEEDS_CLI }, async () => {
+  // 真实实例在连续请求后出现过：POST /tokens 返回 200，但 body 里没有 token。换令牌是只读操作，重试是安全的。
+  await withMockApi(
+    {
+      tag: 'rh-cli-query',
+      tokenTransientFailures: 1,
+      seed: (state) => seedManyBugs(state, 1),
+    },
+    async ({ server, env }) => {
+      const { code, stdout, stderr } = await runEntryScript(['bugs', '--product', '101'], env);
+      assert.equal(code, 0, stderr);
+      assert.match(stdout, /^# 缺陷（产品 101 可见 1 条，已扫 1 条）$/m);
+      assert.equal(server.state.tokenRequests.length, 2, '第一次 200 无 token，重试一次后成功');
+    },
+  );
+});

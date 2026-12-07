@@ -90,6 +90,8 @@ export function createMockApiState(overrides = {}) {
     loginFails: false,
     // 任何 API 请求都 401（令牌失效）
     tokenFails: false,
+    // 换令牌接口偶发 200 但没有 token（真实实例在高频请求后出现过）：前 N 次这样返回
+    tokenTransientFailures: 0,
     // 命中的路径返回业务失败 / 不返回响应
     failPaths: [],
     hangPaths: [],
@@ -113,6 +115,9 @@ export function createMockApiState(overrides = {}) {
     deleteFails: false,
     // 允许直接关闭 active 状态的缺陷（默认拒绝，复刻多数禅道工作流「先解决再关闭」）
     allowCloseActiveBug: false,
+    // 缺陷更新成功后，GET 详情失败 N 次（验证回读重试 / 只读核实）
+    bugGetFailuresAfterUpdate: 0,
+    bugGetFailuresRemaining: 0,
     // 命中这些动作名（resolve / close / activate）的流转返回成功但不改状态（复刻静默失败）
     noopTransitions: [],
     // 这些产品的列表接口从第 2 页起返回空集，并把 pageID 钳回 1（复刻真实 max 8.2 实例的反馈列表：
@@ -512,6 +517,10 @@ function route(state, req, pathname, query, token, payload) {
     const account = String(payload.account || '');
     const password = String(payload.password || '');
     state.tokenRequests.push({ account });
+    if (state.tokenTransientFailures > 0) {
+      state.tokenTransientFailures -= 1;
+      return { status: 200, body: { status: 'fail', message: '服务端暂时不可用，请稍后重试' } };
+    }
     if (state.loginFails || state.accounts[account] !== password) {
       return { status: 400, body: { message: '登录失败，请检查您的用户名或密码是否填写正确。' } };
     }
@@ -565,7 +574,13 @@ function route(state, req, pathname, query, token, payload) {
   m = pathname.match(/^\/api\.php\/v2\/bugs\/(\d+)$/);
   if (m) {
     const record = state.bugs.get(Number(m[1]));
-    if (req.method === 'GET') return record ? { body: { bug: record } } : { status: 404, body: { message: '记录不存在' } };
+    if (req.method === 'GET') {
+      if (state.bugGetFailuresRemaining > 0) {
+        state.bugGetFailuresRemaining -= 1;
+        return { status: 500, body: { message: '服务端暂时不可用' } };
+      }
+      return record ? { body: { bug: record } } : { status: 404, body: { message: '记录不存在' } };
+    }
     if (req.method === 'DELETE') {
       if (!record) return { status: 404, body: { message: '记录不存在' } };
       if (state.deleteFails) return { body: { status: 'fail', message: '没有删除该缺陷的权限。' } };
@@ -577,6 +592,7 @@ function route(state, req, pathname, query, token, payload) {
       if (!canSeeProduct(state, account, record.product)) return { body: { status: 'fail', message: '所属产品不存在，或当前账号没有权限。' } };
       const result = updateRecord(state, record, payload, 'bug');
       if (result.persist) state.bugs.set(record.id, result.record);
+      state.bugGetFailuresRemaining = state.bugGetFailuresAfterUpdate;
       return { body: { bug: result.record } };
     }
   }

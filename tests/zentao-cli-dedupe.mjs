@@ -110,12 +110,15 @@ test('D03 查重助手：标题太长时改用相邻窗口，组数不随特征�
 });
 
 test('D04 查重扫描：词序不同的标题互相命中，候选给出编号、标题、状态、负责人', { skip: NEEDS_CLI }, async () => {
-  await withMock(seedDedupeBugs, async ({ env }) => {
+  await withMock(seedDedupeBugs, async ({ server, env }) => {
     const { code, stdout, stderr } = await runEntryScript(
       ['dup', '--kind', 'bug', '--product', '101', '--title', '切换语言功能失效'],
       env,
     );
     assert.equal(code, 0, stderr);
+    // 命中在客户端筛：全量只扫一次，不再为 --search 多翻一遍
+    const listCalls = server.state.calls.filter((call) => /\/api\.php\/v2\/products\/\d+\/bugs$/.test(call.path));
+    assert.equal(listCalls.length, 1, '查重只扫一次全量');
     // 候选表格：编号、标题、状态、负责人
     assert.match(stdout, /^1945\t语言切换功能失效\tactive\tdev-a\t\d+%$/m);
     assert.match(stdout, /^1946\t切换语言功能失效\tactive\tdev-b\t\d+%$/m);

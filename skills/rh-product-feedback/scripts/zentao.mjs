@@ -31,6 +31,8 @@ const CLI_BIN = 'zentao';
 // --assistant 的值会进 HTTP 头，不能含中文或换行
 const ASSISTANT = 'AI rh-product-feedback';
 const CLI_TIMEOUT_MS = 180000;
+// 换令牌是只读操作，可安全重试；真实实例在高频请求后偶发 HTTP 200 但不带 token
+const TOKEN_RETRIES = 2;
 // v1 反馈详情回退的单次请求超时：只读、短请求，不能像 CLI 写请求那样等三分钟
 const V1_FEEDBACK_TIMEOUT_MS = 30000;
 
@@ -153,28 +155,48 @@ async function resolveUserToken(creds, site) {
     throw new Error('技能包里没有配置禅道站点地址（config.local.json 的 zentaoWebUrl），换不到当次令牌。');
   }
 
-  let res;
-  try {
-    res = await fetch(`${site}/api.php/v1/tokens`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ account, password }),
-    });
-  } catch (err) {
-    throw new Error(`连不上禅道（换令牌失败）：${err?.message || err}`);
-  }
+  let lastFailure = '';
+  for (let attempt = 0; attempt <= TOKEN_RETRIES; attempt += 1) {
+    let res;
+    try {
+      res = await fetch(`${site}/api.php/v1/tokens`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ account, password }),
+      });
+    } catch (err) {
+      lastFailure = `连接失败：${err?.message || err}`;
+      if (attempt < TOKEN_RETRIES) {
+        await sleep(400 * (attempt + 1));
+        continue;
+      }
+      throw new Error(`连不上禅道（换令牌失败）：${lastFailure}`);
+    }
 
-  if (res.ok) {
-    const body = await res.json().catch(() => null);
-    if (body?.token) return { account, token: String(body.token) };
+    if (res.ok) {
+      const body = await res.json().catch(() => null);
+      if (body?.token) return { account, token: String(body.token) };
+      lastFailure = body?.error?.message ? `HTTP 200：${body.error.message}` : 'HTTP 200 但没有返回令牌';
+      if (attempt < TOKEN_RETRIES) {
+        await sleep(400 * (attempt + 1));
+        continue;
+      }
+      throw new Error(`换禅道令牌失败（${lastFailure}）。先确认账号状态；连续失败可能触发禅道锁号，不要反复试。`);
+    }
+    if (res.status === 400 || res.status === 401 || res.status === 403) {
+      throw new Error(
+        '禅道拒绝了本机凭据（账号或密码不对，或账号被锁定）。请在你的终端重写接入凭据后重试；' +
+          '连续失败可能触发禅道锁号，不要反复试。'
+      );
+    }
+    lastFailure = `HTTP ${res.status}`;
+    if (attempt < TOKEN_RETRIES) {
+      await sleep(400 * (attempt + 1));
+      continue;
+    }
+    throw new Error(`换禅道令牌失败（HTTP ${res.status}）。`);
   }
-  if (res.status === 400 || res.status === 401 || res.status === 403) {
-    throw new Error(
-      '禅道拒绝了本机凭据（账号或密码不对，或账号被锁定）。请在你的终端重写接入凭据后重试；' +
-        '连续失败可能触发禅道锁号，不要反复试。'
-    );
-  }
-  throw new Error(`换禅道令牌失败（HTTP ${res.status}）。`);
+  throw new Error(`换禅道令牌失败（${lastFailure || '未知原因'}）。`);
 }
 
 // ---------------------------------------------------------------- 调用禅道 CLI
@@ -322,10 +344,15 @@ function resolveProduct(wanted, products) {
 }
 
 async function cmdProducts(env) {
-  const { data } = await runCli(['product', 'list', '--all', '--fields', PRODUCT_FIELDS], env);
-  const products = rowsOf(data);
+  const products = await loadProducts(env);
   out(`# 产品（当前账号可见 ${products.length} 个；这就是后续选品范围）`);
   for (const product of products) out([cell(product.id), cell(product.name), cell(qdOfProduct(product))].join('\t'));
+}
+
+/** 产品列表要给选品、QD 查询共用：--all 失败时同样按分页兜底，不把选品卡死。 */
+async function loadProducts(env) {
+  const payload = await readAll(['product', 'list', '--fields', PRODUCT_FIELDS], env);
+  return rowsOf(payload.data);
 }
 
 /**
@@ -337,8 +364,7 @@ async function cmdQd(env, opts) {
   const wanted = String(opts.product ?? '').trim();
   if (!wanted) throw usage('node zentao.mjs qd --product <产品ID或名称>');
 
-  const { data } = await runCli(['product', 'list', '--all', '--fields', PRODUCT_FIELDS], env);
-  const products = rowsOf(data);
+  const products = await loadProducts(env);
   const resolved = resolveProduct(wanted, products);
   if (resolved.candidates) {
     out(`# 「${wanted}」匹配到多个产品，选一个再用 --product <ID>：`);
@@ -361,8 +387,8 @@ async function cmdQd(env, opts) {
   }
   out(['QD账号', qd].join('\t'));
 
-  const { data: users } = await runCli(['user', 'list', '--all', '--fields', USER_FIELDS], env);
-  const user = rowsOf(users).find((item) => String(item.account) === qd);
+  const users = rowsOf((await readAll(['user', 'list', '--fields', USER_FIELDS], env)).data);
+  const user = users.find((item) => String(item.account) === qd);
   if (!user) {
     out(['姓名', '（禅道用户表里没有这个账号）'].join('\t'));
     out(['账号状态', '查不到——可能已从禅道删除'].join('\t'));
@@ -379,8 +405,7 @@ async function cmdQd(env, opts) {
 async function cmdProjects(env, opts) {
   const wanted = String(opts.product ?? '').trim();
   if (wanted && !/^\d+$/.test(wanted)) throw usage('node zentao.mjs projects [--product <产品ID>]（产品 ID 是数字）');
-  const { data } = await runCli(['project', 'list', '--all', '--fields', 'id,name,product,status'], env);
-  const all = rowsOf(data);
+  const all = rowsOf((await readAll(['project', 'list', '--fields', 'id,name,product,status'], env)).data);
   const projects = wanted ? all.filter((project) => idOf(project.product) === wanted) : all;
   const doing = projects.filter((project) => String(project.status) === 'doing').length;
   out(`# 项目（${wanted ? `产品 ${wanted} 下 ` : '可见 '}${projects.length} 个，其中进行中 ${doing} 个）`);
@@ -742,13 +767,14 @@ async function directFeedbackAppend({ kindName, id, current, bodyToWrite, env })
   }
   let after;
   try {
-    after = await readUpdateRecord(kindName, id, env);
+    after = await readUpdateRecordWithRetry(kindName, id, env);
   } catch (err) {
     if (err?.readDenied) {
       reportWriteReadbackDenied(kindName, id, '补充说明');
       return;
     }
-    throw err;
+    await verifyUpdateByRead(kindName, id, env, bodyToWrite, current, `按 #${id} 回读补充说明失败（${err.message}）`);
+    return;
   }
   const mismatches = updateMismatches(bodyToWrite, current, after, kindName);
   if (mismatches.length) {
@@ -882,6 +908,29 @@ async function scanByPages(args, env) {
   return { payload: { data: rows, meta: { fetched, total: total ?? fetched } }, complete, reason };
 }
 
+/** 读列表的 --all：只对超时 / 断连 / 响应看不懂这类结果不确定的错误重试一次；业务错误直接抛出。 */
+async function runAllWithRetry(args, env) {
+  try {
+    return await runCli([...args, '--all'], env);
+  } catch (err) {
+    if (pagingFailure(err) || !cliOutcomeUnknown(err)) throw err;
+    await sleep(300);
+    return runCli([...args, '--all'], env);
+  }
+}
+
+/** 无归属过滤的列表（产品 / 项目 / 用户）：分页信息缺失时逐页读全；读不全就报错，不静默截断。 */
+async function readAll(args, env) {
+  try {
+    return await runAllWithRetry(args, env);
+  } catch (err) {
+    if (pagingFailure(err) !== 'no-pager') throw err;
+    const pages = await scanByPages(args, env);
+    if (!pages.complete) throw new Error(`读取列表不完整：${pages.reason}`);
+    return pages.payload;
+  }
+}
+
 /**
  * 读一个列表命令的全量：--all 翻完所有页，返回
  * { rows, scanned, total, foreign, complete, reason }。
@@ -930,7 +979,7 @@ async function runListScan(args, scopeId, env, scopeKey = 'product') {
   };
   if (args[0] === 'feedback' && args[1] === 'list') await warmUpFeedbackList(scopeId, env);
   try {
-    return scanOf(await runCli([...args, '--all'], env), true, '');
+    return scanOf(await runAllWithRetry(args, env), true, '');
   } catch (err) {
     const mode = pagingFailure(err);
     if (!mode) throw err;
@@ -1618,6 +1667,17 @@ async function readRecord(kindName, id, env) {
   return data && typeof data === 'object' ? data : {};
 }
 
+/** 建单后的回读：读接口偶发失败时重试一次；权限拒绝不重试，交给调用方报 readbackDenied。 */
+async function readRecordWithRetry(kindName, id, env) {
+  try {
+    return await readRecord(kindName, id, env);
+  } catch (err) {
+    if (err?.readDenied) throw err;
+    await sleep(300);
+    return readRecord(kindName, id, env);
+  }
+}
+
 /** 单据写进去了但回读对不上：不重建，把现状交回终端用户。 */
 function reportCreateMismatches(kindName, id, mismatches) {
   const { noun, mismatchNotes = {} } = CREATE_KINDS[kindName];
@@ -1691,7 +1751,7 @@ async function confirmCreateByQuery(kindName, env, payload, ctx, baseline, why) 
   for (const id of fresh) {
     let record;
     try {
-      record = await readRecord(kindName, id, env);
+      record = await readRecordWithRetry(kindName, id, env);
     } catch {
       continue;
     }
@@ -1760,7 +1820,7 @@ async function cmdCreate(kindName, env, opts) {
     }
     let record;
     try {
-      record = await readRecord(kindName, id, env);
+      record = await readRecordWithRetry(kindName, id, env);
     } catch (err) {
       // 编号已经拿到、只是详情被权限拒绝：不要走「结果不确定」的查询核实，直接报 readbackDenied
       if (err?.readDenied) {
@@ -2027,6 +2087,17 @@ async function readRecordWithFields(cliName, id, fields, bodyField, env) {
 async function readUpdateRecord(kindName, id, env) {
   const kind = UPDATE_KINDS[kindName];
   return readRecordWithFields(kind.cli, id, kind.readFields, kind.bodyField, env);
+}
+
+/** 更新前后的回读：读接口偶发失败时重试一次；权限拒绝不重试，交给调用方报 readbackDenied。 */
+async function readUpdateRecordWithRetry(kindName, id, env) {
+  try {
+    return await readUpdateRecord(kindName, id, env);
+  } catch (err) {
+    if (err?.readDenied) throw err;
+    await sleep(300);
+    return readUpdateRecord(kindName, id, env);
+  }
 }
 
 /** 流水基线：写前复核读到的动作 ID。 */
@@ -2902,7 +2973,7 @@ function resolveUpdateMode(kindName, opts, file, raw, batch) {
 async function verifyUpdateByRead(kindName, id, env, bodyToWrite, before, why) {
   let after;
   try {
-    after = await readUpdateRecord(kindName, id, env);
+    after = await readUpdateRecordWithRetry(kindName, id, env);
   } catch (err) {
     if (err?.readDenied) {
       reportWriteReadbackDenied(kindName, id, '补充说明');
@@ -2966,7 +3037,7 @@ async function cmdUpdate(kindName, env, opts) {
     const appended = withAppendLabel(draft.appended, payload.appendLabel);
 
     // 写前复核：再读一次当前单据，正文/标题/产品与用户确认时看到的那份对不上就停手
-    const current = await readUpdateRecord(kindName, id, env);
+    const current = await readUpdateRecordWithRetry(kindName, id, env);
     const changed = [];
     if (normalizeBody(current.body, kindName) !== normalizeBody(payload.expectedBody, kindName)) changed.push('正文');
     if (payload.title !== undefined && String(payload.title) !== current.title) changed.push('标题');
@@ -3018,13 +3089,14 @@ async function cmdUpdate(kindName, env, opts) {
 
       let after;
       try {
-        after = await readUpdateRecord(kindName, id, env);
+        after = await readUpdateRecordWithRetry(kindName, id, env);
       } catch (err) {
         if (err?.readDenied) {
           reportWriteReadbackDenied(kindName, id, '补充说明');
           return;
         }
-        throw err;
+        await verifyUpdateByRead(kindName, id, env, bodyToWrite, current, `按 #${id} 回读补充说明失败（${err.message}）`);
+        return;
       }
       const mismatches = updateMismatches(bodyToWrite, current, after, kindName);
       if (mismatches.length) {
@@ -3062,7 +3134,7 @@ async function cmdUpdate(kindName, env, opts) {
     actionKey: 'update',
     actionLabel: `编辑${kind.label}`,
     expectedActions,
-    readRecord: (id, e) => readUpdateRecord(kindName, id, e),
+    readRecord: (id, e) => readUpdateRecordWithRetry(kindName, id, e),
     // 反馈单的 update autoFill 也走 v2 详情；8.7 被拒时把原因说清楚，别让终端用户以为是普通权限问题
     errorHint: (err) =>
       kindName === 'feedback' && String(err?.cliCode) === '2006'
@@ -3285,23 +3357,23 @@ async function cmdDup(env, opts) {
   const rows = all.rows;
   const baseline = rows.map((row) => Number(row.id)).filter((id) => Number.isFinite(id));
 
-  // 变体组交给 CLI：一次 --search 一组（组内=且），多组之间=或；--search-fields title 把检索范围限制在标题
-  const searchArgs = [];
-  for (const group of groups) searchArgs.push('--search', group);
-  searchArgs.push('--search-fields', 'title');
-  const found = await runListScan([...listArgs, '--fields', kind.fields, ...searchArgs], containerId, env, kind.containerKey);
-  const hits = found.rows;
+  // 匹配在客户端做：CLI 的 --search 本身就是本地匹配（组内=且、组间=或、大小写不敏感），
+  // 全量行已经在手上，再向服务端扫一遍只会多一次翻页失败的机会。
+  const hits = rows.filter((row) => {
+    const rowTitle = String(row.title ?? '').toLowerCase();
+    return groups.some((group) => group.split(',').every((term) => rowTitle.includes(term.toLowerCase())));
+  });
 
-  // 精确度自己把关：CLI 只给候选，覆盖比例不到门槛的丢掉，剩下的按匹配度降序
+  // 精确度自己把关：覆盖比例不到门槛的丢掉，剩下的按匹配度降序
   const candidates = rankByMatch(title, hits, (row) => row.title, hits.length).map((row) => ({
     row,
     score: matchScore(title, row.title),
   }));
 
-  // 两次扫描碰上同一条分页缺陷：任一次没扫全，整次查重就算覆盖不完整
-  const complete = all.complete && found.complete;
-  const reason = all.complete ? found.reason : all.reason;
-  // 丢弃的异物记录按基线那次扫描来说（另一次只是同一批记录的检索视图，相加会重复计）
+  // 只有一次扫描：它没扫全，整次查重就算覆盖不完整
+  const complete = all.complete;
+  const reason = all.reason;
+  // 丢弃的异物记录按这次扫描来说
   const foreign = all.foreign;
 
   const { label, unit, containerNoun } = kind;

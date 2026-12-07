@@ -595,3 +595,25 @@ test('A21 反馈单补充说明：desc 里已有的内嵌图片同样受保护',
     assert.doesNotMatch(stored, /\{png\.7001\}/);
   });
 });
+
+test('A22 更新成功后回读偶发失败：重试 / 只读核实到写进去了，按成功交付，不重放更新', { skip: NEEDS_CLI }, async () => {
+  // 更新已经落库，紧接着 GET 详情连续失败：不能直接抛错让调用方以为没写进去。
+  await withMock(
+    { bugs: new Map([[1900, seedBug()]]), bugGetFailuresAfterUpdate: 2 },
+    async ({ server, env, dir }) => {
+      const file = writePayload(dir, {
+        title: '设备列表导出按钮点击后无响应',
+        steps: appendDraft(normalize(BUG_STEPS)),
+        expectedBody: normalize(BUG_STEPS),
+      });
+      const { code, stdout, stderr } = await runEntryScript(['bug-update', '--id', '1900', '--payload-file', file], env);
+      assert.equal(code, 0, stderr);
+
+      const result = singleLineJson(stdout);
+      assert.equal(result.ok, true);
+      assert.equal(result.updated, true);
+      assert.equal(result.verified, 'query', '直接回读失败后靠只读核实确认');
+      assert.equal(updates(server, '/api.php/v2/bugs/1900').length, 1, '更新请求只能发一次');
+    },
+  );
+});
