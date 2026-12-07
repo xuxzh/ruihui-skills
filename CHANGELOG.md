@@ -9,6 +9,10 @@
 
 ## [Unreleased]
 
+## [0.15.2] - 2026-12-07
+
+**升级须做**：本机技能目录里的 `rh-product-feedback` 要按「快速开始」的「重装 / 更新」走一遍（或直接用仓库的 `skills/rh-product-feedback/` 覆盖），否则缺陷列表在服务端分页异常时仍会整条读失败、建单被拒。
+
 ### 修复
 
 - 缺陷列表偶尔整条读失败，连带建单被拒：禅道 CLI 的分页保护有两条 `E2008` 文案，「服务端分页未向前推进」和「服务端未返回分页信息」；入口脚本的 `isPagingStuck()` 只认前一条，遇到后一条直接抛错。实测产品 1 的 1907 条缺陷在 `--all` 逐页翻到第 48 页时服务端偶发空响应，CLI 报「未返回分页信息」，`bug-create` 拍查重基线时被「读不到缺陷列表，没敢建单」挡住。现在按错误码 + 文案分成两类：分页不前进仍退回只读第 1 页并标覆盖不完整；未返回分页信息改走逐页读取（每页 100 条，单页失败重试 2 次），读到短页为止，能读全就不标不完整。第 1 页仍读不到时如实失败，不拿空基线建单
@@ -246,7 +250,8 @@
 - 写入结果不确定时先查后报，同一份内容不重复创建（禅道创建没有幂等键）
 - 边界写进技能：写入经禅道 MCP 的共享身份，单据留痕在该账号名下；附件上传、关闭、删除、指派不开放
 
-[Unreleased]: https://github.com/xuxzh/ruihui-skills/compare/v0.15.1...HEAD
+[Unreleased]: https://github.com/xuxzh/ruihui-skills/compare/v0.15.2...HEAD
+[0.15.2]: https://github.com/xuxzh/ruihui-skills/compare/v0.15.1...v0.15.2
 [0.15.1]: https://github.com/xuxzh/ruihui-skills/compare/v0.15.0...v0.15.1
 [0.15.0]: https://github.com/xuxzh/ruihui-skills/compare/v0.14.0...v0.15.0
 [0.14.0]: https://github.com/xuxzh/ruihui-skills/compare/v0.13.0...v0.14.0
