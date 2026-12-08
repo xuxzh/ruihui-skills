@@ -127,57 +127,76 @@ function loadCredentials(env) {
   return creds;
 }
 
-/** 禅道站点地址：环境变量优先，其次技能包 config.local.json。 */
-function resolveSite(cfg, env) {
-  return String(env.ZENTAO_WEB_URL || cfg?.zentaoWebUrl || '').replace(/\/+$/, '');
+// 换令牌与兜底探测超时：主地址不可达时快速切到内网兜底，避免在不可达 IP 上长时间阻塞
+const PRIMARY_PROBE_TIMEOUT_MS = 5000;
+const FALLBACK_PROBE_TIMEOUT_MS = 3000;
+
+/** 禅道站点地址列表：环境变量优先（不兜底）；否则主地址 + 可选内网兜底地址。 */
+function resolveSites(cfg, env) {
+  if (env.ZENTAO_WEB_URL) {
+    const explicit = String(env.ZENTAO_WEB_URL).replace(/\/+$/, '');
+    return explicit ? [explicit] : [];
+  }
+  const primary = String(cfg?.zentaoWebUrl || '').replace(/\/+$/, '');
+  const fallback = String(cfg?.zentaoWebFallbackUrl || '').replace(/\/+$/, '');
+  return [primary, fallback].filter((u, i, arr) => u && arr.indexOf(u) === i);
 }
 
 /**
- * 换当前用户的禅道令牌。返回 { account, token }。
- * 失败时抛错，错误信息要能指导下一步，但不回显账号、密码、令牌。
+ * 个人令牌场景下的只读站点探测：仅在配置了兜底地址时用来确定主地址是否网络可达。
+ * 只要收到任意 HTTP 响应（哪怕 401/403）就说明该地址网络可达，不触发兜底。
  */
-async function resolveUserToken(creds, site) {
-  const account = String(creds.ZENTAO_ACCOUNT || '').trim();
-  const personalToken = String(creds.ZENTAO_TOKEN || '').trim();
-  const password = String(creds.ZENTAO_PASSWORD || '').trim();
-
-  // 禅道界面「个人 → 令牌」生成的令牌本身就是用户身份，直接用。
-  if (personalToken) return { account, token: personalToken };
-
-  if (!account || !password) {
-    throw new Error(
-      '本机没有禅道接入凭据。让终端用户在自己的浏览器里填：`node <技能目录>/scripts/connect.mjs`' +
-        '（只监听 127.0.0.1 的一次性页面，密码不经过对话）；也可以在他自己的终端跑 `bash <技能目录>/scripts/set-credentials.sh`' +
-        '（Windows 用 set-credentials.ps1）。详见 references/setup.md。'
-    );
+async function probeReachableSite(sites, token) {
+  if (sites.length <= 1) return sites[0];
+  for (let i = 0; i < sites.length; i += 1) {
+    const site = sites[i];
+    const timeoutMs = i === 0 ? PRIMARY_PROBE_TIMEOUT_MS : FALLBACK_PROBE_TIMEOUT_MS;
+    try {
+      await fetch(`${site}/api.php/v2/products?pageID=1&recPerPage=1`, {
+        headers: { Token: token },
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      return site;
+    } catch {
+      if (i + 1 < sites.length) continue;
+    }
   }
-  if (!site) {
-    throw new Error('技能包里没有配置禅道站点地址（config.local.json 的 zentaoWebUrl），换不到当次令牌。');
-  }
+  return sites[0];
+}
 
+/**
+ * 在单个站点上用账号密码换令牌。
+ * 仅在纯网络层错误（DNS/连接失败/超时）时标记 err.networkError = true，供上层决定是否切兜底地址。
+ */
+async function requestTokenOnSite(site, account, password, { allowRetry = true, timeoutMs = 0 } = {}) {
   let lastFailure = '';
-  for (let attempt = 0; attempt <= TOKEN_RETRIES; attempt += 1) {
+  const maxAttempts = allowRetry ? TOKEN_RETRIES : 0;
+  for (let attempt = 0; attempt <= maxAttempts; attempt += 1) {
     let res;
     try {
-      res = await fetch(`${site}/api.php/v1/tokens`, {
+      const init = {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ account, password }),
-      });
+      };
+      if (timeoutMs > 0) init.signal = AbortSignal.timeout(timeoutMs);
+      res = await fetch(`${site}/api.php/v1/tokens`, init);
     } catch (err) {
       lastFailure = `连接失败：${err?.message || err}`;
-      if (attempt < TOKEN_RETRIES) {
+      if (attempt < maxAttempts) {
         await sleep(400 * (attempt + 1));
         continue;
       }
-      throw new Error(`连不上禅道（换令牌失败）：${lastFailure}`);
+      const error = new Error(`连不上禅道（换令牌失败）：${lastFailure}`);
+      error.networkError = true;
+      throw error;
     }
 
     if (res.ok) {
       const body = await res.json().catch(() => null);
-      if (body?.token) return { account, token: String(body.token) };
+      if (body?.token) return String(body.token);
       lastFailure = body?.error?.message ? `HTTP 200：${body.error.message}` : 'HTTP 200 但没有返回令牌';
-      if (attempt < TOKEN_RETRIES) {
+      if (attempt < maxAttempts) {
         await sleep(400 * (attempt + 1));
         continue;
       }
@@ -190,7 +209,7 @@ async function resolveUserToken(creds, site) {
       );
     }
     lastFailure = `HTTP ${res.status}`;
-    if (attempt < TOKEN_RETRIES) {
+    if (attempt < maxAttempts) {
       await sleep(400 * (attempt + 1));
       continue;
     }
@@ -199,13 +218,57 @@ async function resolveUserToken(creds, site) {
   throw new Error(`换禅道令牌失败（${lastFailure || '未知原因'}）。`);
 }
 
+/**
+ * 换当前用户的禅道令牌并确定本次命令使用的站点地址。返回 { site, account, token }。
+ * 失败时抛错，错误信息要能指导下一步，但不回显账号、密码、令牌。
+ */
+async function resolveUserToken(creds, sites) {
+  const account = String(creds.ZENTAO_ACCOUNT || '').trim();
+  const personalToken = String(creds.ZENTAO_TOKEN || '').trim();
+  const password = String(creds.ZENTAO_PASSWORD || '').trim();
+
+  if (!sites.length) {
+    throw new Error('技能包里没有配置禅道站点地址（config.local.json 的 zentaoWebUrl），换不到当次令牌。');
+  }
+
+  // 禅道界面「个人 → 令牌」生成的令牌本身就是用户身份，直接用（有兜底时先探测可达地址）。
+  if (personalToken) {
+    const site = await probeReachableSite(sites, personalToken);
+    return { site, account, token: personalToken };
+  }
+
+  if (!account || !password) {
+    throw new Error(
+      '本机没有禅道接入凭据。让终端用户在自己的浏览器里填：`node <技能目录>/scripts/connect.mjs`' +
+        '（只监听 127.0.0.1 的一次性页面，密码不经过对话）；也可以在他自己的终端跑 `bash <技能目录>/scripts/set-credentials.sh`' +
+        '（Windows 用 set-credentials.ps1）。详见 references/setup.md。'
+    );
+  }
+
+  for (let i = 0; i < sites.length; i += 1) {
+    const site = sites[i];
+    const hasFallback = i + 1 < sites.length;
+    const timeoutMs = sites.length > 1 ? (i === 0 ? PRIMARY_PROBE_TIMEOUT_MS : FALLBACK_PROBE_TIMEOUT_MS) : 0;
+    try {
+      const token = await requestTokenOnSite(site, account, password, {
+        allowRetry: !hasFallback,
+        timeoutMs,
+      });
+      return { site, account, token };
+    } catch (err) {
+      if (err?.networkError && hasFallback) continue;
+      throw err;
+    }
+  }
+}
+
 // ---------------------------------------------------------------- 调用禅道 CLI
 
 // 注入点：令牌只在这里经环境变量交给 CLI 子进程，命令行参数里没有它。
 async function connect(env) {
   const cfg = loadPackageConfig(env);
-  const site = resolveSite(cfg, env);
-  const { account, token } = await resolveUserToken(loadCredentials(env), site);
+  const sites = resolveSites(cfg, env);
+  const { site, account, token } = await resolveUserToken(loadCredentials(env), sites);
   return { ...env, ZENTAO_URL: site, ZENTAO_ACCOUNT: account, ZENTAO_TOKEN: token };
 }
 

@@ -361,7 +361,7 @@ node <技能目录>/scripts/zentao.mjs file-create --file <图片路径> --objec
 - **全局旗标也能带**：`--timeout <毫秒>`（单次 HTTP 请求超时）与 `--insecure`（跳过 TLS 证书校验）对**所有子命令**都有效，原样转给官方禅道 CLI；`--timeout` 不是脚本等 CLI 子进程的超时，两者不是一回事。
 - **前置**：Node.js 18+（用 `fetch`）与**官方禅道 CLI**（`zentao` 命令，npm 包 `zentao-cli`，版本按 `config.local.json` 的 `zentaoCli`）装好且在 PATH 里。没有 node 或没有 CLI 时如实告诉终端用户并给替代路径（禅道 Web 端自提）；CLI 不在 PATH 时脚本报「找不到 zentao 命令」并退出非 0。
 - **凭据**：脚本自己读本机凭据文件并换当前账号的当次令牌，令牌经环境变量注入 CLI 子进程，密码与令牌不打印、不进命令行参数、不进上下文。没写凭据时它会提示去跑 `set-credentials.sh`。
-- **地址**：从技能包的 `config.local.json`（`zentaoWebUrl`）读，不回显；交付单据链接时才拼给终端用户。
+- **地址**：从技能包的 `config.local.json`（主地址 `zentaoWebUrl`，内网兜底 `zentaoWebFallbackUrl`）读，不回显；交付单据链接时才拼给终端用户。连接阶段主地址发生网络错误时自动回退到兜底地址；鉴权/业务错误及写入阶段不跨地址重试。
 - **环境变量**（测试用）：`ZENTAO_WEB_URL` 覆盖禅道站点地址（换令牌用），`ZENTAO_CREDENTIALS_FILE` 覆盖凭据文件路径，`ZENTAO_PACKAGE_CONFIG_FILE` 覆盖随包配置路径。
 - **写子命令的载荷**：文件里放请求体本身（**不要再套一层 `payload`**），例如 `{"productID": 42, "title": "…", "openedBuild": ["trunk"], "steps": "<正文 HTML>"}`；正文因此不进命令行参数。
 - **只发一次**：禅道创建接口没有幂等键，重发会造两条记录。脚本不做重试；写完按返回编号回读核对。
@@ -385,19 +385,20 @@ node <技能目录>/scripts/zentao.mjs file-create --file <图片路径> --objec
 
 ```json
 {
-  "zentaoWebUrl": "<禅道 Web 端地址>",
+  "zentaoWebUrl": "<禅道外网主地址>",
+  "zentaoWebFallbackUrl": "<禅道内网兜底地址>",
   "zentaoCli": { "package": "zentao-cli", "version": "0.4.4" },
   "mcpUrl": "<自研禅道 MCP 地址>"
 }
 ```
 
-- `config.local.json` **进仓库**、随技能包一起分发（见 ADR-0005）。地址本身不是凭据，内网 IP 也不从公网可达。
-- 三个字段各管一件事：`zentaoWebUrl` 用于拼单据直达链接（`<zentaoWebUrl>/feedback-view-<反馈 ID>.html`），也是脚本换令牌用的站点地址；`zentaoCli` 是**官方禅道 CLI 的版本锁**（`package` + 固定 `version`），Agent 装 CLI 时只认它，打包脚本把它原样带进包。
+- `config.local.json` **进仓库**、随技能包一起分发（见 ADR-0005、ADR-0026）。地址本身不是凭据，仍需每用户独立禅道账号密码才能登录。
+- 四个字段各管一件事：`zentaoWebUrl` 是外网主地址（用于换令牌、CLI 访问与拼单据直达链接 `<zentaoWebUrl>/feedback-view-<反馈 ID>.html`），`zentaoWebFallbackUrl` 是内网兜底地址（主地址网络不可达时在连接阶段自动回退，仅对网络错误触发）；`zentaoCli` 是**官方禅道 CLI 的版本锁**（`package` + 固定 `version`），Agent 装 CLI 时只认它，打包脚本把它原样带进包。
 - **`mcpUrl` 只是给人看的地址来源**：团队自研的禅道 MCP 已降级为「给人手动查看」，**技能代码不读它、不依赖它、不登记它**（读、写、传图只走官方禅道 CLI）。留着它是让想自己手动登记那条 MCP 的人有个地址可抄，不必到处问。
 - **CLI 版本的升级由发版流程显式发起**：改 `zentaoCli.version` → 跑一次接入自检验证 → 重新分发。技能不跟着上游新版自动升级，也不在运行时升级。
 - `zentaoWebUrl` 为空或写错：技能仍能提反馈，只是交付时给不了链接，只能给反馈编号——换实例时记得一起改。
 - 换成别的禅道实例时，直接改 `config.local.json` 里的地址字段；仓库里没有单独的占位符模板文件。
-- 地址用 IP：公司没有内网 DNS 域名可指禅道。IP 随网络调整时改这个文件再分发一次。
+- 主地址优先使用外网域名（内外网均可访问，方便驻场/外勤项目实施人员免 VPN 使用）；内网地址留在 `zentaoWebFallbackUrl` 作连通兜底。地址随网络调整时改这个文件再分发一次。
 
 ### 分发
 

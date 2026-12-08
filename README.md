@@ -4,7 +4,7 @@
 
 | 技能 | 版本 | 说明 |
 | --- | --- | --- |
-| [`rh-product-feedback`](skills/rh-product-feedback) | [0.15.3](CHANGELOG.md#0153---2026-12-07) | 产品反馈助手：用自然语言把 Bug / 需求 / 优化建议提交到禅道——明确要 Bug 时直接建**正式缺陷单**（进开发流程），项目推进中的障碍登记成**项目问题**，其余建**反馈单**；三条路径都支持查询、解释处理进度、补充说明、正文带图，以及**解决 / 关闭 / 激活、改派与字段编辑（含批量）**；接入只走官方禅道 CLI，第一次接入时引导你装 CLI 与写本人凭据 |
+| [`rh-product-feedback`](skills/rh-product-feedback) | [0.15.4](CHANGELOG.md#0154---2026-12-08) | 产品反馈助手：用自然语言把 Bug / 需求 / 优化建议提交到禅道——明确要 Bug 时直接建**正式缺陷单**（进开发流程），项目推进中的障碍登记成**项目问题**，其余建**反馈单**；三条路径都支持查询、解释处理进度、补充说明、正文带图，以及**解决 / 关闭 / 激活、改派与字段编辑（含批量）**；接入只走官方禅道 CLI，第一次接入时引导你装 CLI 与写本人凭据 |
 
 ## 业务用户：装完技能，一句话接入
 
@@ -35,10 +35,10 @@
 
 技术细节见 [`skills/rh-product-feedback/references/setup.md`](skills/rh-product-feedback/references/setup.md)（连接禅道、写入凭据、默认产品、各宿主配置）。
 
-## 管理员：内网地址与分发
+## 管理员：站点地址与分发
 
-- **地址从哪来**：写在技能包内的 `config.local.json`（`zentaoWebUrl` = 禅道站点地址，同时用于换令牌与拼单据链接；`zentaoCli` = 官方禅道 CLI 的版本锁；`mcpUrl` = 团队自研禅道 MCP 的地址）。该文件**进仓库**、随技能包一起分发（见 [ADR-0005](docs/adr/0005-禅道地址进版本库.md)）：地址本身不是凭据，内网 IP 也不从公网可达。`mcpUrl` 只是留给终端用户自己手动查看用的地址来源——团队自研禅道 MCP 已降级为「给人手动查看」，技能代码不读它、不依赖它、不登记它。
-- **地址用 IP 而不是域名**：公司没有内网 DNS 域名可指禅道；地址随网络调整时改 `config.local.json` 再分发一次。
+- **地址从哪来**：写在技能包内的 `config.local.json`（`zentaoWebUrl` = 禅道外网主地址，用于换令牌与拼单据链接；`zentaoWebFallbackUrl` = 内网兜底地址，主地址网络不可达时在连接阶段自动回退；`zentaoCli` = 官方禅道 CLI 的版本锁；`mcpUrl` = 团队自研禅道 MCP 的地址）。该文件**进仓库**、随技能包一起分发（见 [ADR-0005](docs/adr/0005-禅道地址进版本库.md)、[ADR-0026](docs/adr/0026-禅道站点地址外网优先内网兜底.md)）：地址本身不是凭据，仍需每用户独立禅道账号密码才能登录。`mcpUrl` 只是留给终端用户自己手动查看用的地址来源——团队自研禅道 MCP 已降级为「给人手动查看」，技能代码不读它、不依赖它、不登记它。
+- **外网主地址 + 内网兜底**：主地址为内外网均可访问的公网域名，方便项目实施人员在外部免 VPN 使用；内网地址留在 `zentaoWebFallbackUrl` 作连通兜底。地址随网络调整时改 `config.local.json` 再分发一次。
 - **分发渠道**：只有公网 `skills.sh` 一条——`npx skills add xuxzh/ruihui-skills --skill rh-product-feedback --global`。装完就有更新入口（`npx skills check` / `npx skills update rh-product-feedback`）。不再维护第二份拷贝渠道（内网包 / NAS / 软件中心推送）：内容与 skills.sh 上的完全相同，却多出一条必然漂移的发布线。
 - **本仓库不包含任何账号或凭据**；扫描器允许内网地址出现在 `config.local.json`，出现在别处一律 fail。
 - **CLI 版本升级走发版流程**：改 `config.local.json` 的 `zentaoCli.version` → 跑一次接入自检 → 重新分发（步骤见下面的[「发版」](#发版)）。业务用户不要自己 `npm i -g zentao-cli@latest`，技能也不在运行时升级。
@@ -96,7 +96,7 @@ cp -r skills/rh-product-feedback ~/.agents/skills/       # pi
 
 ## 能力边界
 
-当前版本（[v0.15.3](https://github.com/xuxzh/ruihui-skills/releases/tag/v0.15.3)）的能力与限制：
+当前版本（[v0.15.4](https://github.com/xuxzh/ruihui-skills/releases/tag/v0.15.4)）的能力与限制：
 
 - **接入通道是官方禅道 CLI**（0.12.0 起）：此前的随包直连脚本与宿主里的禅道 MCP 工具已下线。旧版机器按 [`docs/quick-start.md`](docs/quick-start.md) 的「重装 / 更新」走一遍即可：同一段提示词，Agent 自己判版本、自己清残留，不用业务用户做任何选择。
 

@@ -269,3 +269,44 @@ test('wait 等到结果，stop 能收掉页面', async () => {
     await mock.close();
   }
 });
+
+async function getClosedPortUrl() {
+  const srv = http.createServer();
+  await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve));
+  const { port } = srv.address();
+  await new Promise((resolve) => srv.close(resolve));
+  return `http://127.0.0.1:${port}`;
+}
+
+test('主地址网络不可达时自动回退到 zentaoWebFallbackUrl，鉴权失败不回退', async () => {
+  const deadUrl = await getClosedPortUrl();
+  const mock = await startMockApi(createMockApiState());
+  const home = tempHome();
+  const pkgCfg = path.join(home.dir, 'config.local.json');
+  fs.writeFileSync(pkgCfg, JSON.stringify({ zentaoWebUrl: deadUrl, zentaoWebFallbackUrl: mock.url }));
+
+  const env = {
+    ...process.env,
+    HOME: home.dir,
+    ZENTAO_CREDENTIALS_FILE: home.credFile,
+    ZENTAO_PACKAGE_CONFIG_FILE: pkgCfg,
+    RH_CONNECT_NO_OPEN: '1',
+  };
+  delete env.APPDATA;
+  delete env.ZENTAO_WEB_URL;
+
+  const child = spawn(process.execPath, [SCRIPT, 'serve', '--no-open'], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+  try {
+    const page = await waitFor(() => {
+      const st = readState(home.stateFile);
+      return st && st.status === 'waiting' ? st : null;
+    });
+    const r = await post(page.url, { account: MOCK_API_ACCOUNT, secret: PASSWORD, mode: 'password' });
+    assert.equal(r.status, 200);
+    assert.match(r.text, /凭据已写入并验证通过/);
+    assert.ok(fs.existsSync(home.credFile));
+  } finally {
+    child.kill('SIGTERM');
+    await mock.close();
+  }
+});

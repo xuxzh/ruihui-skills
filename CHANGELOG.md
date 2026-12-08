@@ -9,6 +9,15 @@
 
 ## [Unreleased]
 
+## [0.15.4] - 2026-12-08
+
+**升级须做**：已装过技能的同事按 [quick-start.md](docs/quick-start.md) 重装或更新一次技能目录，即可同步外网主地址与内网兜底逻辑（本机凭据无需重填）。
+
+### 变更
+
+- 禅道站点地址切换为外网域名为主（`http://pm.cptgroup.cn:81`）、原内网地址作 `zentaoWebFallbackUrl` 兜底（[ADR-0026](docs/adr/0026-禅道站点地址外网优先内网兜底.md)），项目实施人员在外部网络无需拨公司 VPN 即可使用
+- `zentao.mjs` 与 `connect.mjs` 在连接/换令牌阶段对网络错误自动回退到兜底地址，鉴权/业务错误及写入阶段不跨地址重试；交付单据链接使用本次实际连上的地址
+
 ## [0.15.3] - 2026-12-07
 
 **升级须做**：本机技能目录里的 `rh-product-feedback` 要按「快速开始」的「重装 / 更新」走一遍（或直接用仓库的 `skills/rh-product-feedback/` 覆盖），否则提 bug 链路的令牌重试、查重单扫、建单回执 2008 复查与 `users --match` 仍是旧行为。
@@ -268,7 +277,8 @@
 - 写入结果不确定时先查后报，同一份内容不重复创建（禅道创建没有幂等键）
 - 边界写进技能：写入经禅道 MCP 的共享身份，单据留痕在该账号名下；附件上传、关闭、删除、指派不开放
 
-[Unreleased]: https://github.com/xuxzh/ruihui-skills/compare/v0.15.3...HEAD
+[Unreleased]: https://github.com/xuxzh/ruihui-skills/compare/v0.15.4...HEAD
+[0.15.4]: https://github.com/xuxzh/ruihui-skills/compare/v0.15.3...v0.15.4
 [0.15.3]: https://github.com/xuxzh/ruihui-skills/compare/v0.15.2...v0.15.3
 [0.15.2]: https://github.com/xuxzh/ruihui-skills/compare/v0.15.1...v0.15.2
 [0.15.1]: https://github.com/xuxzh/ruihui-skills/compare/v0.15.0...v0.15.1

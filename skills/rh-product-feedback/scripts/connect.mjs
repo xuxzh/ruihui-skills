@@ -59,14 +59,24 @@ function statePath(env = process.env) {
   return path.join(path.dirname(credentialsPath(env)), 'connect.json');
 }
 
-function resolveSite(env = process.env) {
+const PRIMARY_PROBE_TIMEOUT_MS = 5000;
+const FALLBACK_PROBE_TIMEOUT_MS = 3000;
+
+function resolveSites(env = process.env) {
+  if (env.ZENTAO_WEB_URL) {
+    const explicit = String(env.ZENTAO_WEB_URL).replace(/\/+$/, '');
+    return explicit ? [explicit] : [];
+  }
+  const file = env.ZENTAO_PACKAGE_CONFIG_FILE || CONFIG_PATH;
   let cfg = {};
   try {
-    cfg = JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf8'));
+    cfg = JSON.parse(fs.readFileSync(file, 'utf8'));
   } catch {
     cfg = {};
   }
-  return String(env.ZENTAO_WEB_URL || cfg?.zentaoWebUrl || '').replace(/\/+$/, '');
+  const primary = String(cfg?.zentaoWebUrl || '').replace(/\/+$/, '');
+  const fallback = String(cfg?.zentaoWebFallbackUrl || '').replace(/\/+$/, '');
+  return [primary, fallback].filter((u, i, arr) => u && arr.indexOf(u) === i);
 }
 
 function readCredLines(env = process.env) {
@@ -175,16 +185,17 @@ function writeCredentials(env, account, key, secret) {
 // ---------------------------------------------------------------- 验证
 
 /** 账号密码换一次令牌：证明这组凭据是对的，顺手拿到本次的令牌。 */
-async function checkPassword(site, account, password) {
+async function checkPassword(site, account, password, timeoutMs = 10000) {
   let res;
   try {
     res = await fetch(`${site}/api.php/v1/tokens`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ account, password }),
+      signal: AbortSignal.timeout(timeoutMs),
     });
   } catch (err) {
-    return { ok: false, kind: 'network', message: `连不上禅道：${err?.message || err}` };
+    return { ok: false, kind: 'network', networkError: true, message: `连不上禅道：${err?.message || err}` };
   }
   if (res.ok) {
     const body = await res.json().catch(() => null);
@@ -199,15 +210,15 @@ async function checkPassword(site, account, password) {
 
 /** 只读自检：读一次产品列表，拿到当前账号可见的产品（也是后续选品范围）。
  * 只发这一个 GET，认证头与入口脚本一致（Token）；不建单、不写任何数据。 */
-async function readProducts(site, token) {
+async function readProducts(site, token, timeoutMs = 30000) {
   let res;
   try {
     res = await fetch(`${site}/api.php/v2/products?pageID=1&recPerPage=100`, {
       headers: { Token: token },
-      signal: AbortSignal.timeout(30000),
+      signal: AbortSignal.timeout(timeoutMs),
     });
   } catch (err) {
-    return { ok: false, detail: `连不上禅道：${err?.message || err}` };
+    return { ok: false, networkError: true, detail: `连不上禅道：${err?.message || err}` };
   }
   if (res.status === 401 || res.status === 403) {
     return { ok: false, detail: '令牌没能读到产品列表（令牌无效或没有权限）' };
@@ -349,7 +360,8 @@ function openBrowser(url) {
 }
 
 function cmdServe(env, opts) {
-  const site = resolveSite(env);
+  const sites = resolveSites(env);
+  const site = sites[0] || '';
   const file = statePath(env);
   const credFile = credentialsPath(env);
   const ttlSec = Number(opts.timeout) > 0 ? Number(opts.timeout) : DEFAULT_PAGE_TTL_SEC;
@@ -435,8 +447,18 @@ function cmdServe(env, opts) {
     }
 
     let token = secret.value;
+    let activeSite = sites[0];
     if (mode === 'password') {
-      const checked = await checkPassword(site, account.value, secret.value);
+      let checked = await checkPassword(
+        activeSite,
+        account.value,
+        secret.value,
+        sites.length > 1 ? PRIMARY_PROBE_TIMEOUT_MS : 10000,
+      );
+      if (!checked.ok && checked.networkError && sites[1]) {
+        activeSite = sites[1];
+        checked = await checkPassword(activeSite, account.value, secret.value, FALLBACK_PROBE_TIMEOUT_MS);
+      }
       if (checked.ok) token = checked.token;
       if (!checked.ok) {
         if (checked.kind === 'network') {
@@ -458,7 +480,15 @@ function cmdServe(env, opts) {
     }
 
     // 先自检再落盘：凭据一旦写下去就会被后面的会话当成「已接好」，写错的代价比多问一次大。
-    const check = await readProducts(site, token);
+    let check = await readProducts(
+      activeSite,
+      token,
+      mode === 'token' && sites.length > 1 ? PRIMARY_PROBE_TIMEOUT_MS : 30000,
+    );
+    if (!check.ok && check.networkError && mode === 'token' && sites[1]) {
+      activeSite = sites[1];
+      check = await readProducts(activeSite, token, FALLBACK_PROBE_TIMEOUT_MS);
+    }
     if (!check.ok) {
       attempts++;
       if (attempts >= MAX_ATTEMPTS) return tooMany(res);
