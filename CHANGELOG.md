@@ -9,6 +9,10 @@
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-09
+
+**升级须做**：本机技能目录里的 `rh-product-feedback` 要按 [quick-start.md](docs/quick-start.md) 的「重装 / 更新」更新一次，才有目录推断与同名项目关联提示（本机凭据无需重填）。
+
 ### 新增
 
 - 按**当前工作目录名**推断所属产品：目录名归一化后与可见产品名做双向包含匹配，唯一命中即作为默认值（优先级在「用户明说」之后、「本机默认」之前），草稿里标明来源并等确认；命中多个列全部候选、零命中不提；只用于产品，不适用于项目问题（[#31](https://github.com/xuxzh/ruihui-skills/issues/31)）
@@ -282,7 +286,8 @@
 - 写入结果不确定时先查后报，同一份内容不重复创建（禅道创建没有幂等键）
 - 边界写进技能：写入经禅道 MCP 的共享身份，单据留痕在该账号名下；附件上传、关闭、删除、指派不开放
 
-[Unreleased]: https://github.com/xuxzh/ruihui-skills/compare/v0.15.4...HEAD
+[Unreleased]: https://github.com/xuxzh/ruihui-skills/compare/v0.16.0...HEAD
+[0.16.0]: https://github.com/xuxzh/ruihui-skills/compare/v0.15.4...v0.16.0
 [0.15.4]: https://github.com/xuxzh/ruihui-skills/compare/v0.15.3...v0.15.4
 [0.15.3]: https://github.com/xuxzh/ruihui-skills/compare/v0.15.2...v0.15.3
 [0.15.2]: https://github.com/xuxzh/ruihui-skills/compare/v0.15.1...v0.15.2
