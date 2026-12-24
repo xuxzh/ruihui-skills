@@ -475,6 +475,7 @@ CLI 对 `issue` 没有 update / resolve / close / activate：用户要「解决 
 ### 定位
 
 - 给了编号 → 看上下文判断单据类型：缺陷 `node <技能目录>/scripts/zentao.mjs bug --id <ID>`，反馈 `feedback --id <ID>`。
+- 要看附件（「看看评论里的截图」「把那个文件下下来」）→ 先打开单据拿 `attachments` 清单，再 `node <技能目录>/scripts/zentao.mjs file-get --file-id <编号> [--out <目录或文件路径>]` 落到本机：图片用 `read` 看图再描述，录屏 / 文档等把路径交给终端用户。只读，不改单据；详情里 `attachments: null` 时如实说「附件清单取不到（attachmentsError）」，不说「没有附件」。
 - 给了产品或标题 → 先列单据，再让他挑编号打开：
 
 ```bash
@@ -514,7 +515,7 @@ node <技能目录>/scripts/zentao.mjs feedbacks --product 29 --status wait  # �
 详情（一行 JSON，节选）：
 
 ```json
-{"ok":true,"kind":"bug","id":1945,"product":29,"title":"切换语言后页面文案仍是中文","status":"resolved","assignee":"dev-a","openedBy":"zhangsan","openedDate":"2026-03-10 09:00:00","processor":"dev-a","processedDate":"2026-03-12 15:30:00","resolution":"fixed","body":"[步骤] 打开设置 → 切换语言\n[结果] 文案没变","actions":[{"id":19451,"action":"opened","actor":"zhangsan","date":"2026-03-10 09:00:00","comment":"（空）","changes":[]},{"id":19452,"action":"resolved","actor":"dev-a","date":"2026-03-12 15:30:00","comment":"（空）","changes":[{"field":"status","from":"active","to":"resolved"}]}]}
+{"ok":true,"kind":"bug","id":1945,"product":29,"title":"切换语言后页面文案仍是中文","status":"resolved","assignee":"dev-a","openedBy":"zhangsan","openedDate":"2026-03-10 09:00:00","processor":"dev-a","processedDate":"2026-03-12 15:30:00","resolution":"fixed","body":"[步骤] 打开设置 → 切换语言\n[结果] 文案没变","actions":[{"id":19451,"action":"opened","actor":"zhangsan","date":"2026-03-10 09:00:00","comment":"（空）","changes":[]},{"id":19452,"action":"resolved","actor":"dev-a","date":"2026-03-12 15:30:00","comment":"（空）","changes":[{"field":"status","from":"active","to":"resolved"}]}],"attachments":[{"fileId":6530,"title":"shot.png","extension":"png","size":591604,"addedBy":"zhangsan","addedDate":"2026-03-10 09:00:00","inBody":true,"inComment":false},{"fileId":6531,"title":"","extension":"","size":0,"addedBy":"","addedDate":"","inBody":false,"inComment":true,"unlisted":true}]}
 ```
 
 讲给用户时把 JSON 里的事实转成人能读的几行，样例：
@@ -525,6 +526,7 @@ node <技能目录>/scripts/zentao.mjs feedbacks --product 29 --status wait  # �
 - 当前状态：resolved（已解决），结论 resolution = fixed（已修复）
 - 负责人：dev-a；处理人：dev-a，处理时间：2026-03-12 15:30
 - 提交人：zhangsan，2026-03-10 09:00 提交
+- 附件：正文里 1 张 shot.png（zhangsan 上传，591 KB）；评论里 1 张（#6531，不在附件列表里）
 - 处理时间线：
   · 2026-03-12 15:30 dev-a resolved（status：active → resolved）
   · 2026-03-10 09:00 zhangsan opened
@@ -669,7 +671,7 @@ node <技能目录>/scripts/zentao.mjs file-create --file <图片路径> --objec
 {"ok":true,"kind":"file","fileId":6530,"objectType":"feedback","objectId":421,"extension":"png","reference":"<img src=\"/file-read-6530.png?v=1\" alt=\"file-read-6530.png\" />"}
 ```
 
-`fileId` 是禅道里的附件标识，`objectType`/`objectId` 是这次上传请求带的挂载对象——**它就是目标单据**（禅道 CLI 没有 `file get` / `file list`，附件的身份只能靠上传返回的标识与挂载对象核对）。`reference` 是要放进正文的那一行引用，**原样使用，不要自己改写或手拼**：它用的是服务端返回的读取地址（`/file-read-<文件 ID>.<扩展名>`）加一段查询串 `?v=1`，网页端按这个地址直接把图显示在正文里（为什么带查询串见第 6 节）。
+`fileId` 是禅道里的附件标识，`objectType`/`objectId` 是这次上传请求带的挂载对象——**它就是目标单据**（禅道 CLI 没有 `file get`，回读时用详情输出的 `attachments` 清单核对：里面有这个 `fileId`，就是服务端确认它挂在这张单据上）。`reference` 是要放进正文的那一行引用，**原样使用，不要自己改写或手拼**：它用的是服务端返回的读取地址（`/file-read-<文件 ID>.<扩展名>`）加一段查询串 `?v=1`，网页端按这个地址直接把图显示在正文里（为什么带查询串见第 6 节）。
 
 ### 4. 更新正文
 
@@ -702,9 +704,9 @@ node <技能目录>/scripts/zentao.mjs file-create --file <图片路径> --objec
 回读分两件：
 
 - **正文写进去了**：更新命令自己回读，完整预期正文归一化后逐字一致才算成功；有 `actions` 时再确认本次新增了 `edited`（CLI 0.4.4 不返回 `actions`，不拿它判失败）。
-- **引用指向的就是这次上传的附件**：正文里那行引用的 `fileID` 与传图返回的 `fileId` 一致；附件挂载对象是传图输出里的 `objectType`/`objectId`（目标单据）——这两个值是**上传请求带的**，服务端不回读挂载对象（CLI 没有 `file get` / `file list`），所以「挂在哪张单据上」靠上传请求与正文里的引用两头对上。
+- **引用指向的就是这次上传的附件**：正文里那行引用的 `fileID` 与传图返回的 `fileId` 一致；回读的 `attachments` 清单里有这个 `fileId`（清单来自服务端的单据附件列表，等于服务端确认它挂在目标单据上；清单取不到时退回上传输出里的 `objectType`/`objectId`——那是上传请求带的，不是服务端回读的）。
 
-注意：查询输出（`bug --id` / `feedback --id`）会把 HTML 标签剥掉，**图片引用**保留成 `<img fileID="6530">`（只认文件标识；不管是入口脚本写的读取地址、服务端展开后的展示形态，还是落库的占位形态，都归一到这一个样子，服务端补的 `onload` 等属性不显示）—— 看得到「正文里指着哪张图」，要看图本身就得打开禅道单据。单据里原有的内嵌图片不用 Agent 操心：更新命令写回原文前会给它们的读取地址补上查询串，不被服务端改坏（见第 6 节）。
+注意：查询输出（`bug --id` / `feedback --id`）会把 HTML 标签剥掉，**图片引用**保留成 `<img fileID="6530">`（只认文件标识；不管是入口脚本写的读取地址、服务端展开后的展示形态，还是落库的占位形态，都归一到这一个样子，服务端补的 `onload` 等属性不显示）—— 看得到「正文里指着哪张图」；要看图本身，用 `file-get --file-id <编号>` 取到本机再看（见 F2「定位」），不用打开禅道单据。单据里原有的内嵌图片不用 Agent 操心：更新命令写回原文前会给它们的读取地址补上查询串，不被服务端改坏（见第 6 节）。
 
 交付时说明正文里带了几张图：
 

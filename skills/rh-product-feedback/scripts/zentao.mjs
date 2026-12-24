@@ -33,7 +33,7 @@ const ASSISTANT = 'AI rh-product-feedback';
 const CLI_TIMEOUT_MS = 180000;
 // 换令牌是只读操作，可安全重试；真实实例在高频请求后偶发 HTTP 200 但不带 token
 const TOKEN_RETRIES = 2;
-// v1 反馈详情回退的单次请求超时：只读、短请求，不能像 CLI 写请求那样等三分钟
+// 直读禅道 REST（反馈 v1 回退、附件清单、直连 v2 更新）的单次请求超时：短请求，不能像 CLI 写请求那样等三分钟
 const V1_FEEDBACK_TIMEOUT_MS = 30000;
 
 // ===== 公共：换令牌 / 注入 CLI / 调用 / 投影 =====
@@ -683,31 +683,37 @@ function normalizeFeedbackV1(raw) {
   };
 }
 
-/** 同一账号 token 直读 v1 反馈详情；只用于读，不用于写。 */
-async function fetchFeedbackV1(id, env) {
+const DETAIL_LABELS = { bug: '缺陷', feedback: '反馈', issue: '项目问题' };
+
+/**
+ * 同一账号 token 直读一个详情接口：v1 回扁平记录，v2 回 {记录, actions}（归一成扁平）。只用于读，不用于写。
+ */
+async function fetchDetail(version, kindName, id, env) {
+  const label = DETAIL_LABELS[kindName] ?? kindName;
   const site = String(env.ZENTAO_URL || '').replace(/\/+$/, '');
   const token = String(env.ZENTAO_TOKEN || '');
-  if (!site || !token) throw new Error('缺少禅道站点或令牌，无法回退 v1 读取反馈详情。');
+  if (!site || !token) throw new Error(`缺少禅道站点或令牌，无法直读 ${version} ${label}详情。`);
   let res;
   try {
-    res = await fetch(`${site}/api.php/v1/feedbacks/${encodeURIComponent(id)}`, {
+    res = await fetch(`${site}/api.php/${version}/${kindName}s/${encodeURIComponent(id)}`, {
       headers: { Token: token },
       redirect: 'manual',
       signal: AbortSignal.timeout(V1_FEEDBACK_TIMEOUT_MS),
     });
   } catch (err) {
-    throw new Error(`v1 反馈详情请求失败：${err?.message || err}`);
+    throw new Error(`${version} ${label}详情请求失败：${err?.message || err}`);
   }
   if (res.status === 403) {
-    const error = new Error('v1 反馈详情也被拒绝（HTTP 403）。');
+    const error = new Error(`${version} ${label}详情被拒绝（HTTP 403）。`);
     error.readDenied = true;
     throw error;
   }
-  if (res.status === 404) throw new Error('v1 反馈详情不存在（HTTP 404）。');
-  if (!res.ok) throw new Error(`v1 反馈详情请求失败（HTTP ${res.status}）。`);
+  if (res.status === 404) throw new Error(`${version} ${label}详情不存在（HTTP 404）。`);
+  if (!res.ok) throw new Error(`${version} ${label}详情请求失败（HTTP ${res.status}）。`);
   const body = await res.json().catch(() => null);
-  if (!body || typeof body !== 'object') throw new Error('v1 反馈详情响应看不懂。');
-  return body;
+  if (!body || typeof body !== 'object') throw new Error(`${version} ${label}详情响应看不懂。`);
+  if (version !== 'v2') return body;
+  return { ...(body[kindName] ?? body), actions: Array.isArray(body.actions) ? body.actions : [] };
 }
 
 /**
@@ -721,7 +727,7 @@ async function readFeedbackWithFields(id, fields, env) {
   } catch (err) {
     if (String(err?.cliCode) !== '2006' || !feedbackV1FallbackEnabled(env)) throw err;
     try {
-      const record = normalizeFeedbackV1(await fetchFeedbackV1(id, env));
+      const record = normalizeFeedbackV1(await fetchDetail('v1', 'feedback', id, env));
       // 只在本进程内标记来源：写路径据此判断 CLI 的 update autoFill 是否还能读到 v2 详情
       Object.defineProperty(record, '__v1Fallback', { value: true, enumerable: false });
       return record;
@@ -733,6 +739,90 @@ async function readFeedbackWithFields(id, fields, env) {
       }
       throw v1Err;
     }
+  }
+}
+
+// ---------------------------------------------------------------- 附件清单：单据附件 + 正文 / 评论里的引用
+//
+// 评论里挂的图片只在流水里看得到（评论正文是 /file-read-N.png 形态的 <img>），单据的 files 列表里没有它们；
+// 而官方 CLI 的 get 在这台实例上不返回 actions。所以附件清单另读一次详情：v2 同时带 files（单据附件）与 actions（评论），
+// issue 的 v1 详情没有 actions，所以三种对象都先读 v2，只有 v2 明确拒绝（HTTP 403，如 8.7 的反馈详情）才回退 v1。
+// 手里的记录已经是这个形态（带 files 与 actions，如反馈单走 v1 回退）时直接用，不再多请求一次。
+
+/** HTML 里所有图片引用指向的文件编号（四种写法都认，见 canonicalImageRef）。 */
+function imageRefIds(html) {
+  const ids = new Set();
+  String(html || '').replace(/<img\b[^>]*>/gi, (tag) => {
+    const ref = canonicalImageRef(tag).match(/fileID="(\d+)"/);
+    if (ref) ids.add(Number(ref[1]));
+    return tag;
+  });
+  return ids;
+}
+
+/** 详情里的 files（v1 / v2 同形）：非空是以文件编号为键的对象，空的是数组（PHP 空数组转 JSON 的形态）。 */
+function fileRows(files) {
+  if (Array.isArray(files)) return files;
+  return files && typeof files === 'object' ? Object.values(files) : [];
+}
+
+/** 手里的记录已经带 files 与 actions（反馈单走 v1 回退时就是）：附件清单不用再取一次。 */
+function hasFullDetail(record) {
+  return Boolean(record) && record.files !== undefined && Array.isArray(record.actions);
+}
+
+/** 附件清单的数据源：先 v2（三种对象都有 actions），v2 明确拒绝时才回退 v1（与 CLI 的反馈回退同一个判据）。 */
+async function fetchDetailForAttachments(kindName, id, env) {
+  try {
+    return await fetchDetail('v2', kindName, id, env);
+  } catch (err) {
+    if (!err?.readDenied) throw err;
+    return fetchDetail('v1', kindName, id, env);
+  }
+}
+
+/**
+ * 详情里的附件清单：单据附件（files，带标题 / 扩展名 / 大小 / 上传人）+ 正文与评论里引用到的图片。
+ * 只被引用、附件列表里没有的（多半已删除，但文件往往还能取回）带 unlisted: true。
+ */
+function attachmentsOf(record) {
+  const views = new Map();
+  const viewOf = (id) => {
+    if (!views.has(id)) {
+      views.set(id, { fileId: id, title: '', extension: '', size: 0, addedBy: '', addedDate: '', inBody: false, inComment: false });
+    }
+    return views.get(id);
+  };
+  for (const file of fileRows(record?.files)) {
+    const id = Number(file?.id);
+    if (!Number.isInteger(id) || id <= 0) continue;
+    Object.assign(viewOf(id), {
+      title: String(file.title ?? ''),
+      extension: String(file.extension ?? ''),
+      size: Number(file.size) || 0,
+      addedBy: accountOf(file.addedBy),
+      addedDate: String(file.addedDate ?? ''),
+    });
+  }
+  for (const id of imageRefIds(record?.steps ?? record?.desc ?? '')) viewOf(id).inBody = true;
+  for (const action of rowsOf(record?.actions)) {
+    for (const id of imageRefIds(action?.comment)) viewOf(id).inComment = true;
+  }
+  return [...views.values()]
+    .map((view) => (view.title || view.extension ? view : { ...view, unlisted: true }))
+    .sort((a, b) => a.fileId - b.fileId);
+}
+
+/**
+ * 详情输出里的 attachments 字段：取不到清单时给 null + attachmentsError。
+ * 单据本体已经读到了，附件清单取不到不该把详情一起报失败。
+ */
+async function attachmentsField(kindName, id, record, env) {
+  try {
+    const source = hasFullDetail(record) ? record : await fetchDetailForAttachments(kindName, id, env);
+    return { attachments: attachmentsOf(source) };
+  } catch (err) {
+    return { attachments: null, attachmentsError: err?.message || String(err) };
   }
 }
 
@@ -1216,6 +1306,7 @@ async function cmdBug(env, opts) {
   const baseline = baselineOf(opts);
   const { data } = await runCli(['bug', 'get', id, '--fields', BUG_DETAIL_FIELDS], env);
   const bug = data && typeof data === 'object' ? data : {};
+  const attachments = await attachmentsField('bug', id, bug, env);
   out(
     JSON.stringify({
       ok: true,
@@ -1243,6 +1334,7 @@ async function cmdBug(env, opts) {
       activatedCount: bug.activatedCount ?? 0,
       body: stripTags(bug.steps),
       actions: actionViews(bug.actions, baseline),
+      ...attachments,
     })
   );
 }
@@ -1251,6 +1343,7 @@ async function cmdFeedback(env, opts) {
   const id = recordIdOf(opts, 'feedback');
   const baseline = baselineOf(opts);
   const feedback = await readFeedbackWithFields(id, FEEDBACK_DETAIL_FIELDS, env);
+  const attachments = await attachmentsField('feedback', id, feedback, env);
   out(
     JSON.stringify({
       ok: true,
@@ -1274,6 +1367,7 @@ async function cmdFeedback(env, opts) {
       closedDate: feedback.closedDate ?? '',
       body: normalizeBody(feedback.desc, 'feedback'),
       actions: actionViews(feedback.actions, baseline),
+      ...attachments,
     })
   );
 }
@@ -1284,6 +1378,7 @@ async function cmdIssue(env, opts) {
   const baseline = baselineOf(opts);
   const { data } = await runCli(['issue', 'get', id, '--fields', ISSUE_DETAIL_FIELDS], env);
   const issue = data && typeof data === 'object' ? data : {};
+  const attachments = await attachmentsField('issue', id, issue, env);
   out(
     JSON.stringify({
       ok: true,
@@ -1303,6 +1398,7 @@ async function cmdIssue(env, opts) {
       createdDate: issue.createdDate ?? '',
       body: stripTags(issue.desc),
       actions: actionViews(issue.actions, baseline),
+      ...attachments,
     })
   );
 }
@@ -3285,10 +3381,15 @@ Object.assign(COMMANDS, {
     options: ['id', 'ids', 'mode', 'payload-file', 'assigned-to', 'pri', 'severity', 'type', 'project', 'execution', 'story', 'opened-build', 'fail-fast', 'preview'],
   },
 });
-// ----- 传图 -----
+// ----- 传图与取附件 -----
 
 // 禅道单文件上限 50 MiB（CLI 的 multipart 上传也是这个限）
 const FILE_MAX_BYTES = 50 * 1024 * 1024;
+// 取附件的单次请求超时：附件可能有十几 MB（反馈单上挂过 13 MB 的录屏），比读详情等得久
+const FILE_GET_TIMEOUT_MS = 120000;
+// 禅道对不存在 / 取不出的附件编号回 HTTP 200 + 空 HTML 页（不是 404）；真实实例偶发一次这样的空页、
+// 重试即好。只读操作，重试一次是安全的
+const FILE_GET_EMPTY_RETRIES = 1;
 
 // 图片能挂的对象。CLI 的 --object-type 帮助文本只列 bug/story/task/testcase，
 // 但它没有 enum 校验：feedback 会原样透传给服务端并绑定成功（证据：issue #13 判据③）。
@@ -3387,9 +3488,119 @@ async function cmdFileCreate(env, opts) {
   );
 }
 
+/** Content-Disposition 里的文件名：百分号解码、还原实体；没有就给空串。 */
+function filenameOfDisposition(header) {
+  const match = String(header || '').match(/filename\s*=\s*"([^"]*)"/i);
+  if (!match) return '';
+  let name = match[1];
+  try {
+    name = decodeURIComponent(name);
+  } catch {
+    // 不是合法的百分号编码，按原文认
+  }
+  return name
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#0*39;/g, "'");
+}
+
+/** 落盘用的文件名：去掉路径分隔符与文件系统不允许的字符，不让服务端给的标题决定目录；扩展名留着。 */
+function safeFilename(name) {
+  const cleaned = String(name || '')
+    .replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/^\.+/, '');
+  const ext = path.extname(cleaned);
+  const stem = cleaned.slice(0, cleaned.length - ext.length).slice(0, 80).trim();
+  return `${stem || 'file'}${ext}`;
+}
+
+/**
+ * 直读 REST 取附件内容。官方 CLI 的 file 只有 create / update / delete，没有 get；网页的读取地址只认浏览器登录，
+ * 拿令牌去只会被 302 到登录页。带 Token 头的 GET /api.php/v1/files/<编号> 直接返回文件字节。
+ */
+async function fetchFile(fileId, env) {
+  const site = String(env.ZENTAO_URL || '').replace(/\/+$/, '');
+  const token = String(env.ZENTAO_TOKEN || '');
+  if (!site || !token) throw new Error('缺少禅道站点或令牌，无法取附件。');
+  let res;
+  try {
+    res = await fetch(`${site}/api.php/v1/files/${encodeURIComponent(fileId)}`, {
+      headers: { Token: token },
+      redirect: 'manual',
+      signal: AbortSignal.timeout(FILE_GET_TIMEOUT_MS),
+    });
+  } catch (err) {
+    throw new Error(`附件 #${fileId} 请求失败：${err?.message || err}`);
+  }
+  if (res.status === 401) throw new Error(`取附件 #${fileId} 时令牌被拒绝（HTTP 401）。`);
+  if (res.status === 403) throw new Error(`当前账号没有权限读取附件 #${fileId}（HTTP 403）。`);
+  if (res.status === 404) throw new Error(`附件 #${fileId} 不存在（HTTP 404）。`);
+  if (res.status >= 300 && res.status < 400) {
+    throw new Error(`取附件 #${fileId} 被重定向到登录页（HTTP ${res.status}）：令牌没被接受，不要改拼网页地址去取。`);
+  }
+  if (!res.ok) throw new Error(`取附件 #${fileId} 失败（HTTP ${res.status}）。`);
+  const buf = Buffer.from(await res.arrayBuffer());
+  // 200 + text/html 是禅道「没东西可给」的空页，不是文件：别把它当附件落盘
+  const empty = buf.length === 0 || /text\/html/i.test(res.headers.get('content-type') || '');
+  return { buf, filename: filenameOfDisposition(res.headers.get('content-disposition')), empty };
+}
+
+/**
+ * 取附件：只读，不改单据。把文件字节落到本机（--out 给目录或文件路径；不给就放系统临时目录），
+ * 输出落盘路径，Agent 用 read 看图、把非图片文件的路径交给终端用户。
+ */
+async function cmdFileGet(env, opts) {
+  const usageText = 'node zentao.mjs file-get --file-id <附件编号> [--out <目录或文件路径>]';
+  const fileId = String(opts['file-id'] ?? '').trim();
+  if (!fileId) throw usage(usageText);
+  if (!/^\d+$/.test(fileId)) throw usage(`${usageText}（附件编号是数字，见 bug / feedback / issue --id 输出里的 attachments）`);
+  if (opts.out === true) throw usage(`${usageText}（--out 要给路径）`);
+  const wanted = String(opts.out ?? '').trim();
+
+  let part;
+  for (let attempt = 0; ; attempt += 1) {
+    part = await fetchFile(fileId, env);
+    if (!part.empty || attempt >= FILE_GET_EMPTY_RETRIES) break;
+    await sleep(400 * (attempt + 1));
+  }
+  if (part.empty) {
+    throw new Error(
+      `附件 #${fileId} 没有取到内容：禅道回了一个空页（多半是这个编号不存在，或服务端暂时取不出）。` +
+        '先核对单据详情里的 attachments 清单，不要改拼网页地址去取。'
+    );
+  }
+
+  // 已存在的目录按目录认（文件名：<编号>-<标题>）；其余当文件路径，父目录会建出来
+  const name = `${fileId}-${safeFilename(part.filename || `${fileId}.bin`)}`;
+  const isDir = Boolean(wanted) && fs.existsSync(wanted) && fs.statSync(wanted).isDirectory();
+  const target = isDir
+    ? path.join(wanted, name)
+    : path.resolve(wanted || path.join(os.tmpdir(), 'rh-zentao-files', name));
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  if (fs.existsSync(target)) throw usage(`目标文件已存在：${target}；换一个 --out，或先处理掉旧文件`);
+  fs.writeFileSync(target, part.buf, { flag: 'wx' });
+
+  out(
+    JSON.stringify({
+      ok: true,
+      kind: 'file',
+      fileId: Number(fileId),
+      title: part.filename,
+      extension: path.extname(part.filename).replace(/^\./, '').toLowerCase(),
+      size: part.buf.length,
+      path: target,
+    })
+  );
+}
+
 // 各票的子命令注册放在自己的分区里，免得同改 COMMANDS 字面量
 Object.assign(COMMANDS, {
   'file-create': { run: cmdFileCreate, options: ['file', 'object-type', 'object-id'] },
+  'file-get': { run: cmdFileGet, options: ['file-id', 'out'] },
 });
 // ===== 查重子命令 =====
 
@@ -3543,16 +3754,18 @@ const HELP = `禅道入口脚本（rh-product-feedback）
   issues --project <项目ID> [--match <关键词>] [--limit <条数>]
                                         项目问题列表：同上
   bug --id <缺陷ID> [--baseline-actions <动作ID,...>]
-                                        缺陷详情：一行 JSON（正文、负责人、流水）
+                                        缺陷详情：一行 JSON（正文、负责人、流水、附件清单 attachments）
   feedback --id <反馈ID> [--baseline-actions <动作ID,...>]
-                                        反馈详情：一行 JSON
+                                        反馈详情：一行 JSON（同上）
   issue --id <问题ID> [--baseline-actions <动作ID,...>]
-                                        项目问题详情：一行 JSON（状态、负责人、提出人、类型、严重程度、优先级、计划解决日期、正文）
+                                        项目问题详情：一行 JSON（状态、负责人、提出人、类型、严重程度、优先级、计划解决日期、正文、附件清单）
   dup --kind <bug|feedback> --product <产品ID> --title <标题>
        dup --kind issue --project <项目ID> --title <标题>
                                         查重扫描：列候选，最后一行 JSON 带 baseline
   qd --product <产品ID或名称>            产品 QD：账号、姓名、账号状态（已删除 / 已锁定 / 可用）、最后登录
   users --match <账号或姓名>             找用户：命中账号 / 姓名，列出账号、姓名、状态、最后登录
+  file-get --file-id <附件编号> [--out <目录或文件路径>]
+                                        取附件：只读，落盘到本机（不给 --out 放系统临时目录）并给路径；附件编号见详情的 attachments
 
 写（载荷只走文件或非正文短参数；正文与批量均经脚本护栏与写后回读）：
   bug-create --payload-file <路径>                 建缺陷单：只发一次 → 回读核对

@@ -71,6 +71,8 @@
 
 `issue` 资源的命令面在实例 8.7 上可用；CLI 对 `issue` **没有** update / resolve / close / activate，技能第一版只做登记与查询，流转与改字段走禅道网页端（物理删除永不开放）。`bug confirm`、`feedback create-bug` / `create-story` 等 max8.5 动作技能不封装。`bug delete` / `feedback delete` 可用但**技能不开放**（物理删除走禅道网页端）。
 
+CLI 没有的两件事，入口脚本直读 REST（只读）：`GET /api.php/v1/files/{id}`（附件字节，`file-get`）与 `GET /api.php/v2/{bugs|feedbacks|issues}/{id}`（带 `files` / `actions` 的详情，附件清单），见下面「取附件」。`file` 只有 `create` / `update`（改名）/ `delete`，没有 `get` / `list`。
+
 ## 字段
 
 - `bug create`：`productID`（整数，必填）、`title`（必填）、`openedBuild`（字符串数组，必填）、`project`、`execution`、`severity`、`pri`、`type`、`steps`（HTML）、`story`、`assignedTo`（字符串）。
@@ -98,8 +100,17 @@
 - `--file` 是本地路径，由跑 CLI 的那台机器解析（相对路径相对 CLI 的工作目录）；MIME 按扩展名推断，不认识的一律 `application/octet-stream`。
 - **`objectType` 没有 enum 校验**：帮助文本只列 `bug` / `story` / `task` / `testcase`，但 `feedback` 会原样透传给服务端并绑定成功（证据：issue #13 判据③）。所以缺陷单与反馈单都能挂图，不要按帮助文本把 `feedback` 禁掉。
 - 返回 `{"ok":true,"data":{"file":{"id":…}}}`：文件标识是 `data.file.id`（实测）；真实实例的返回里还带服务端生成的读取地址 `url`（PATH_INFO 站点是 `/file-read-<文件 ID>.<扩展名>`），入口脚本用它拼正文里的图片引用（见「已知限制」里的「正文里的图片引用」）。
-- **没有 `file list` / `file get`**：附件身份只能靠上传返回的文件标识 + 单据正文里的引用核对，**无法逐字节回读附件**。所以传图后的核对是「回读目标单据：正文里有那张图的引用（`fileID` 与上传返回一致）、附件挂载对象（`objectType`/`objectID`）就是目标单据」。
+- **CLI 没有 `file get` / `file list`**：附件的回读不走 CLI，走下一节的 REST 直读（入口脚本 `file-get` 与详情里的 `attachments` 清单）。传图后的核对是「回读目标单据：`attachments` 清单里有这次上传的文件编号（它来自服务端的单据附件列表，证明图挂在这张单据上），正文里有那张图的引用（`fileID` 与上传返回一致）」。
 - 上传没有幂等键：重复上传会多出附件。超时、断连、读不懂响应时先查单据上有没有多出附件，**不重传**。
+
+### 取附件（REST 直读：`file-get` 与 `attachments`）
+
+官方 CLI 的 `file` 只有 `create` / `update` / `delete`，没有 `get`；网页的读取地址（`/file-read-<编号>.<扩展名>`、`index.php?m=file&f=read…`）只认浏览器登录，拿令牌去取只会被 302 到登录页。所以入口脚本的 `file-get` 子命令与详情里的 `attachments` 清单**直读禅道 REST**（当前账号的当次令牌放 `Token` 头）——这是 CLI 之外唯一的直连读路径（另一条是反馈详情的 v1 回退），**只读、不写**。
+
+- `GET /api.php/v1/files/{编号}` → 文件字节：`application/octet-stream`，`Content-Disposition: attachment; filename="<百分号编码的标题.扩展名>"`（标题已带该扩展名就不重复；`&` 等先编成 HTML 实体再百分号编码）。入口脚本解码后当落盘文件名（`<编号>-<标题>`，去掉路径分隔符与文件系统不允许的字符），存到 `--out`（已存在的目录按目录存，否则当文件路径，父目录会建出来；不给就放系统临时目录的 `rh-zentao-files/`），目标已存在不覆盖。图片、录屏（实测 13 MB 的 mp4）、被服务端改名成 `.txt` 的 webp 都能逐字节取回。
+- `GET /api.php/v2/files/{编号}` → 元数据 `{file: {id, title, extension, size, addedBy, addedDate, objectType, objectID, realPath, …}}`（`realPath` 是服务端文件路径，不投影给 Agent）。入口脚本目前不用它：详情里的 `attachments` 已带这些字段。
+- **不存在的编号不是 404**：禅道回 HTTP 200 + `text/html` 的空页；真实实例偶发一次这样的空页、重试即好，入口脚本只读重试一次后报「没有取到内容」，不把空页当附件落盘。令牌无效是 401，无权限是 403。
+- **`attachments` 清单从哪来**：单据详情 `GET /api.php/v2/{bugs|feedbacks|issues}/{id}` 回 `{记录, actions}`，记录里带 `files`（单据附件列表：**非空是以文件编号为键的对象，空的是数组**），`actions` 是评论。**评论里挂的图片不在 `files` 里**，只在 `actions[].comment` 的 HTML 里（`/file-read-N.png` 形态的 `<img>`，`action.files` 恒为空数组），所以清单是三处的并集：`files` 的元数据 + 正文引用 + 评论引用（`inBody` / `inComment`）；只被引用、列表里没有的带 `unlisted: true`（多半已删除，但通常仍能取回）。CLI 的 `get` 不映射 `actions`，所以清单**另读一次**详情；issue 的 v1 详情没有 `actions`，三种对象都先读 v2，只有 v2 明确 403（如 8.7 的反馈详情）才回退 v1；反馈单走 v1 回退时手里的记录已是这个形态，直接复用、不多请求。清单读不到时详情照常输出，`attachments: null` + `attachmentsError`。
 
 ## 错误码
 
@@ -146,7 +157,7 @@
 - **正文里的图片引用有四种写法，只有一种经 API 写入后网页还能显示**：同一张图在落库正文里可能是 `/file-read-N.png`（展示形态，服务端把占位展开后的样子，带 `onload="setImageSize(this,0)"`）、`{N.png}`（落库占位）、`{png.N}`（经 API 保存时被改写出的占位，扩展名在前）、`%7BN.png%7D`（占位被 HTMLPurifier 编码）——后三种在网页上都是坏图。原因是禅道 22.7（旗舰版 8.7）的 `file->processImgURL`：保存时把 `src` **精确等于**读取地址的 `<img>` 改写成占位，但 `www/api.php` 把 `requestType` 强制成 `GET`，API 请求下改写出来的是 `{扩展名.文件ID}`，而展示端 `setImgSize` 只认 `{文件ID.扩展名}`；客户端直接写 `{N.png}` 又会先被 HTMLPurifier 把花括号编成 `%7B…%7D`；旧的 GET 风格地址 `/index.php?m=file&f=read&t=png&fileID=N` 在 PATH_INFO 站点上根本不被路由（无 PATH_INFO 时走默认模块）。**技能的对策（`scripts/zentao.mjs`）**：`file-create` 给出的引用是「服务端返回的读取地址 + `?v=1`」（如 `/file-read-6530.png?v=1`），两边的精确匹配都不命中，地址原样落库、原样展示，网页靠 CSS 把大图缩到正文宽度（实测 1600px 截图显示正常，代价是没有 `setImageSize` 的点击放大）；追加模式写回原文前，给已有的精确读取地址补上同样的查询串（`protectImageReadLinks`），一次「补充说明」不再把单据里原有的内嵌图片全弄坏。
 - **图片引用按 `fileID` 归一**：入口脚本比较正文时只认文件标识——上面四种写法（允许带站点前缀与查询串）都归一成 `<img fileID="N">`，不比较 `onload` 等属性差异，避免把“同一张图”误判成正文不一致。缺陷单的 `steps` 剥标签前先把图片引用归一成 `<img fileID="N">` 留下，反馈单的 `desc`（v1 回退读到的是 HTML）同样处理——「图片引用落在正文里」在回读投影与逐字比较里都看得见；认不出 `fileID` 的 `<img>` 按普通标签剥掉。
 - **反馈单走 v1 回退时，追加说明写回的是投影文本**（已知限制，未修）：8.7 上 v2 反馈详情被拒、改读 v1，入口脚本把 v1 的 HTML 正文转成纯文本给 Agent；追加模式写回的 `desc` 是这份纯文本 + 追加段落，所以 desc 里原有的 HTML 排版与内嵌图片**不会保留**（图片附件本身还在）。缺陷单不走这条路（`bug get` 正常，原文原样写回）。反馈单带图提单后不要再对它做「补充说明」，要补就到禅道网页端。
-- **`get` 不返回 `actions`**：CLI 0.4.4 的 `bug get` / `feedback get` 即使 `--fields` 里带 `actions`，返回的 JSON 里也没有这个字段（服务端 API 有流水，CLI 没映射；实测缺陷 1936 与反馈 51）。因此入口脚本的回读策略是：**有 `actions` 字段**时按 `opened` / `edited` 核对；**字段不存在**时，建单用 `openedBy` + `openedDate`，更新用“正文与完整预期正文逐字一致”（写前复核已确认原文不同）。不要要求用户为了流水去换通道或升级 CLI。反馈详情走 v1 回退时，v1 详情**有** `actions`（实测反馈 75）；所以 8.7 上 `feedback --id` 可能看到流水，而 `bug --id` 仍没有——按实际返回的字段核对即可。
+- **`get` 不返回 `actions`**：CLI 0.4.4 的 `bug get` / `feedback get` 即使 `--fields` 里带 `actions`，返回的 JSON 里也没有这个字段（服务端 API 有流水，CLI 没映射；实测缺陷 1936 与反馈 51）。因此入口脚本的回读策略是：**有 `actions` 字段**时按 `opened` / `edited` 核对；**字段不存在**时，建单用 `openedBy` + `openedDate`，更新用“正文与完整预期正文逐字一致”（写前复核已确认原文不同）。不要要求用户为了流水去换通道或升级 CLI。反馈详情走 v1 回退时，v1 详情**有** `actions`（实测反馈 75）；所以 8.7 上 `feedback --id` 可能看到流水，而 `bug --id` 仍没有——按实际返回的字段核对即可。评论里挂的附件因此只能靠 `attachments` 清单那次直读详情认出来（见「取附件」）。
 - **`feedback update` 的 autoFill 也走 v2 详情**：CLI 在 PUT 前会先 GET 当前对象补齐未提交字段；8.7 上这一步被 2006 拒绝，CLI 的更新发不出去。入口脚本的处理：写前复核照旧走 v1 回退；**正文追加（append 模式）**在发现「详情来自 v1 回退」时改直连 `PUT /api.php/v2/feedbacks/{feedbackID}`（请求体按 CLI 的 update schema 白名单从当前记录拼齐：product / module / title / type / desc / feedbackBy / source，空值字段不发），输出里带 `writePath:"direct-v2"`；直连被 403 拒绝就报 `writeBlocked:true`（没写进去），回执 5xx 或断连按「结果不确定」只读核实、绝不重放。**字段编辑模式（edit）不走直连**，仍受 autoFill 限制。`ZENTAO_FEEDBACK_DIRECT_UPDATE=0` 可关掉直连，回到「不发出更新」。
 - **项目问题的创建者字段是 `createdBy`**：`issue get` 没有 `openedBy`，创建者看 `createdBy`、创建时间看 `createdDate`；提出人是业务字段 `owner`（入口脚本建单时显式填当前账号）。状态以实例工作流为准（常见 `open` / `assigned` / `resolved` / `closed` / `canceled`），列表 browseType 与缺陷相近（`all` / `open` / `assignto` / `assignby` / `closed` / `resolved` / `canceled`）。
 
@@ -154,7 +165,7 @@
 
 | 谁 | 干什么 |
 | --- | --- |
-| `scripts/zentao.mjs` | 读凭据、换令牌、注入 CLI、调子命令、投影输出；写子命令（建单 / 更新 / 流转 / 传图）一律先做格式与状态预检，写后回读核对；批量先预检再串行执行并三栏汇报；失败时给可读错误与非 0 退出码 |
+| `scripts/zentao.mjs` | 读凭据、换令牌、注入 CLI、调子命令、投影输出；写子命令（建单 / 更新 / 流转 / 传图）一律先做格式与状态预检，写后回读核对；批量先预检再串行执行并三栏汇报；失败时给可读错误与非 0 退出码。CLI 没有的两件事直读 REST：反馈详情 v1 回退、附件清单与 `file-get`（只读） |
 | `scripts/connect.mjs` | 只在首次接入时用：起本机一次性页面收账号密码/个人令牌，验证通过后写本机凭据（0700/0600），写完自关；不读写任何禅道数据（只发一次换令牌与一次产品列表） |
 | 禅道 CLI | 拼 HTTP 请求、翻页、客户端过滤与字段投影 |
 | Agent | 只看投影后的表格与结论；凭据、令牌、原始 JSON 都不经手 |

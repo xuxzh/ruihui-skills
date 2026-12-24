@@ -9,6 +9,11 @@
 
 ## [Unreleased]
 
+### 新增
+
+- 详情（`bug` / `feedback` / `issue --id`）输出带 `attachments` 附件清单：单据附件 + 正文引用 + **评论里挂的截图**（评论里的图片只在流水里，官方 CLI 的 `get` 不返回流水，清单由入口脚本直读禅道 REST 详情取得；读不到时 `attachments: null` + `attachmentsError`，单据本体照常）
+- 新增只读子命令 `file-get --file-id <附件编号> [--out <目录或文件路径>]`：把附件逐字节取到本机并给出路径（图片、录屏、文档都行；官方 CLI 的 `file` 没有 `get`，网页读取地址只认浏览器登录）。禅道对不存在的编号回 200 空页，脚本只读重试一次后如实报错，不把空页当附件落盘
+
 ## [0.16.0] - 2026-12-09
 
 **升级须做**：本机技能目录里的 `rh-product-feedback` 要按 [quick-start.md](docs/quick-start.md) 的「重装 / 更新」更新一次，才有目录推断与同名项目关联提示（本机凭据无需重填）。

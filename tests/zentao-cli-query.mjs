@@ -154,9 +154,10 @@ test('Q05 缺陷详情：一行 JSON 里读到状态、负责人、处理人、�
     assert.equal(detail.processedDate, '2026-03-12 15:30:00');
     assert.equal(detail.resolution, 'fixed');
     assert.equal(detail.openedBy, 'mock-user');
-    // 详情也只要读一次，不翻页
+    // 详情不翻页、不拉列表：CLI 读一次投影，附件清单再直读一次 v2 详情（带 files / actions）
     assert.equal(bugListCalls(server).length, 0, '按 ID 打开单据不该去拉列表');
-    assert.equal(server.state.calls.filter((c) => c.path === '/api.php/v2/bugs/1945').length, 1);
+    assert.equal(server.state.calls.filter((c) => c.path === '/api.php/v2/bugs/1945').length, 2);
+    assert.deepEqual(detail.attachments, []);
   });
 });
 

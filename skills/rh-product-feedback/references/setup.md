@@ -355,6 +355,7 @@ node <技能目录>/scripts/zentao.mjs feedback-create --payload-file <路径>  
 node <技能目录>/scripts/zentao.mjs feedback-update --id 421 --payload-file <路径>  # 更新正文（append）/ 局部编辑（edit）
 node <技能目录>/scripts/zentao.mjs bug-resolve --id 1936 --resolution fixed       # 解决缺陷（close / activate 同理）
 node <技能目录>/scripts/zentao.mjs file-create --file <图片路径> --object-type feedback --object-id 421
+node <技能目录>/scripts/zentao.mjs file-get --file-id 6530 --out /tmp/rh-attachments   # 取附件到本机（编号见详情的 attachments）
 ```
 
 - **完整清单**：`node <技能目录>/scripts/zentao.mjs --help` 列出全部子命令与各自认的选项；命令面、字段与错误码见 [zentao-cli.md](zentao-cli.md)，流转 / 编辑 / 批量的契约见 [lifecycle.md](lifecycle.md)。
@@ -367,6 +368,7 @@ node <技能目录>/scripts/zentao.mjs file-create --file <图片路径> --objec
 - **只发一次**：禅道创建接口没有幂等键，重发会造两条记录。脚本不做重试；写完按返回编号回读核对。
 - **缺陷单的负责人由脚本按配置补**（见「默认负责人」）：载荷里没写 `assignedTo` 时，脚本按「终端用户明说 > 本机默认 > 随包默认 > 代码兜底（产品 QD）」解析——随包默认是 `""`（补空串，不指派），`"qd"` 不带这个字段（产品 QD 承接），别的值补该账号。
 - **传图**走 `file-create`（官方 CLI 的 `file create`，`multipart/form-data`）：只能挂在已存在的单据上，顺序是「先建单 → 再传图 → 再更新正文」。上限、引用形态与 `--object-type` 的取值见 [zentao-cli.md](zentao-cli.md)「传图」；失败与超时的处理见 [error-handling.md](error-handling.md)「图片上传失败」。
+- **取附件**走 `file-get`，详情（`bug` / `feedback` / `issue --id`）里的 `attachments` 清单也是直读的：官方 CLI 的 `file` 没有 `get`，`get` 也不返回评论，所以这两处直读禅道 REST（当前账号的当次令牌放请求头），**只读、不改单据**。失败与超时的处理见 [error-handling.md](error-handling.md)「附件取回失败」。
 - **为什么不用宿主里的禅道 MCP 工具写**：那些工具的身份是服务端配置的固定账号，单据会留痕在那个账号名下（见下面「禅道 MCP：只给人手动查看」）。
 
 ## 自检

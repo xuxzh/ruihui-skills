@@ -12,6 +12,9 @@
 //   8. 创建可能超时：__TIMEOUT__ 已落库但不返回响应
 //   9. 落库但正文被服务端改写：__ALTERED_DESC__
 //  10. 产品的默认承接人（qd）：建单不指定负责人时按产品 QD 指派，显式空字符串则挡住
+//  11. 详情带 files（单据附件，非空时是以文件编号为键的对象）与 actions（评论里挂的图片只在 comment 的 HTML 里）；
+//      v1 问题详情没有 actions（复刻真实实例）
+//  12. GET /api.php/v1/files/{id} 带令牌回文件字节；不存在的编号回 200 空 HTML 页（不是 404）
 //
 // 场景通过单据标题里的标记注入（沿用旧 mock 的做法）：
 //   __FAIL__  __NOOP__  __TIMEOUT__  __NOOP_UPDATE__  __ALTERED_DESC__
@@ -105,6 +108,13 @@ export function createMockApiState(overrides = {}) {
     feedbackV2GetDenied: false,
     // v1 详情也拒绝，用来验证 readbackDenied 分支
     feedbackV1GetDenied: false,
+    // 第 1 次 v2 详情请求（CLI 那次）之后，后续 v2 详情请求（附件清单那次直读）改回这个状态码：
+    // 403 用来验证回退 v1，500 用来验证 attachmentsError（单据本体不受影响）
+    detailV2GetAfter: 0,
+    detailV2GetCalls: 0,
+    // 取附件：一律 403 / 前 N 次回空页（复刻真实实例偶发的 200 空 HTML 页）
+    fileGetDenied: false,
+    fileGetEmptyFirst: 0,
     // v2 更新一律 403：直连写也要被权限挡住
     feedbackV2PutDenied: false,
     // v2 更新落库但回执 500：客户端只能靠回读判断写没写进去
@@ -144,6 +154,15 @@ function sendJson(res, body, status = 200) {
   res.end(JSON.stringify(body));
 }
 
+/** 附件下载（GET /api.php/v1/files/{id}）回的是文件字节，不是 JSON。 */
+function sendRaw(res, result) {
+  res.writeHead(result.status || 200, result.headers);
+  res.end(result.raw);
+}
+
+// 真实实例对不存在 / 取不出的附件编号回 HTTP 200 + 空 HTML 页（不是 404）
+const EMPTY_FILE_PAGE = { raw: Buffer.alloc(0), headers: { 'content-type': 'text/html; Language=UTF-8;charset=UTF-8' } };
+
 async function readBody(req) {
   const chunks = [];
   for await (const chunk of req) chunks.push(chunk);
@@ -154,6 +173,12 @@ async function readBody(req) {
 function multipartField(raw, name) {
   const matched = String(raw || '').match(new RegExp(`name="${name}"\\r\\n\\r\\n([^\\r\\n]*)`));
   return matched ? matched[1].trim() : '';
+}
+
+/** multipart 表单里上传文件的原始文件名（官方 CLI 的附件上传用 formdata 提交）。 */
+function uploadedFilename(raw) {
+  const matched = String(raw || '').match(/name="file"; filename="([^"]*)"/);
+  return matched ? matched[1] : '';
 }
 
 function mintToken(state, account) {
@@ -253,6 +278,24 @@ function canSeeProduct(state, account, productId) {
   return !visible || visible.includes(Number(productId));
 }
 
+/**
+ * 挂在某张单据上的附件，形态复刻真实实例：非空是以文件编号为键的对象，空的是数组（PHP 空数组转 JSON）。
+ * 只给元数据，不带文件字节。
+ */
+function filesOf(state, objectType, objectId) {
+  const own = [...state.files.values()].filter(
+    (file) => file.objectType === objectType && Number(file.objectId) === Number(objectId),
+  );
+  if (!own.length) return [];
+  return Object.fromEntries(own.map((file) => [file.id, { ...file, data: undefined }]));
+}
+
+/** v2 详情请求的注入：CLI 那次（第 1 次）正常，之后附件清单那次直读按 detailV2GetAfter 改状态码。 */
+function detailV2Override(state) {
+  state.detailV2GetCalls += 1;
+  return state.detailV2GetAfter && state.detailV2GetCalls > 1 ? { status: state.detailV2GetAfter, body: { error: 'Access not allowed' } } : null;
+}
+
 // 创建接口的挂起：__TIMEOUT__ / createHang 都表示「已落库但不返回响应」
 function createdResult(state, record) {
   if (state.createHang === 'ghost') return { record, persist: false, hang: true };
@@ -324,6 +367,7 @@ function feedbackV1Body(state, record, account) {
     .replace(/\u0000IMG(\d+)\u0000/g, (_, index) => images[Number(index)]);
   return {
     ...record,
+    files: filesOf(state, 'feedback', record.id),
     openedBy: refOf(record.openedBy || account),
     assignedTo: refOf(record.assignedTo),
     reviewedBy: refOf(record.reviewedBy),
@@ -581,7 +625,10 @@ function route(state, req, pathname, query, token, payload) {
         state.bugGetFailuresRemaining -= 1;
         return { status: 500, body: { message: '服务端暂时不可用' } };
       }
-      return record ? { body: { bug: record } } : { status: 404, body: { message: '记录不存在' } };
+      const override = detailV2Override(state);
+      if (override) return override;
+      // 详情带单据附件（评论里挂的图片不在 files 里，只在 actions[].comment 的 HTML 里）
+      return record ? { body: { bug: { ...record, files: filesOf(state, 'bug', record.id) }, actions: record.actions ?? [] } } : { status: 404, body: { message: '记录不存在' } };
     }
     if (req.method === 'DELETE') {
       if (!record) return { status: 404, body: { message: '记录不存在' } };
@@ -646,7 +693,9 @@ function route(state, req, pathname, query, token, payload) {
     const record = state.feedbacks.get(Number(m[1]));
     if (req.method === 'GET') {
       if (state.feedbackV2GetDenied) return { status: 403, body: { error: 'Access not allowed' } };
-      return record ? { body: { feedback: record } } : { status: 404, body: { message: '记录不存在' } };
+      const override = detailV2Override(state);
+      if (override) return override;
+      return record ? { body: { feedback: { ...record, files: filesOf(state, 'feedback', record.id) }, actions: record.actions ?? [] } } : { status: 404, body: { message: '记录不存在' } };
     }
     if (req.method === 'DELETE') {
       if (!record) return { status: 404, body: { message: '记录不存在' } };
@@ -702,7 +751,25 @@ function route(state, req, pathname, query, token, payload) {
   m = pathname.match(/^\/api\.php\/v2\/issues\/(\d+)$/);
   if (m) {
     const record = state.issues.get(Number(m[1]));
-    if (req.method === 'GET') return record ? { body: { issue: record } } : { status: 404, body: { message: '记录不存在' } };
+    if (req.method === 'GET') {
+      const override = detailV2Override(state);
+      if (override) return override;
+      return record
+        ? { body: { issue: { ...record, files: filesOf(state, 'issue', record.id) }, actions: record.actions ?? [] } }
+        : { status: 404, body: { message: '记录不存在' } };
+    }
+  }
+
+  // v1 详情（扁平记录）：反馈是 8.7 上 v2 被拒时的回退；缺陷 / 问题给附件清单回退用。
+  // 真实实例的 v1 问题详情没有 actions，评论里的图片引用只有 v2 看得到——复刻这一点。
+  m = pathname.match(/^\/api\.php\/v1\/(bugs|issues)\/(\d+)$/);
+  if (m && req.method === 'GET') {
+    const [ , plural, rawId] = m;
+    const kind = plural === 'bugs' ? 'bug' : 'issue';
+    const record = state[kind === 'bug' ? 'bugs' : 'issues'].get(Number(rawId));
+    if (!record) return { status: 404, body: { message: '记录不存在' } };
+    const actions = kind === 'bug' ? { actions: record.actions ?? [] } : {};
+    return { body: { ...record, files: filesOf(state, kind, record.id), ...actions } };
   }
 
   if (req.method === 'POST' && pathname === '/api.php/v2/issues') {
@@ -716,18 +783,44 @@ function route(state, req, pathname, query, token, payload) {
   if (req.method === 'POST' && pathname === '/api.php/v2/files') {
     const size = Buffer.byteLength(payload.__raw || '');
     const id = state.nextFileId++;
+    const uploaded = uploadedFilename(payload.__raw) || `file-${id}.png`;
     // 官方 CLI 用 multipart/form-data 提交附件，挂载对象在表单字段里
     state.files.set(id, {
       id,
       size,
+      title: uploaded,
+      extension: uploaded.split('.').pop(),
       // 服务端自己生成的读取地址（PATH_INFO 站点的形态；真实实例的返回里就带这个 url）
       url: `/file-read-${id}.png`,
       objectType: multipartField(payload.__raw, 'objectType'),
       objectId: multipartField(payload.__raw, 'objectID'),
       addedBy: 'mock-user',
       addedDate: now(),
+      // 假服务不解 multipart 的二进制，下载时回这段固定字节（测试只断言「落盘字节 = 服务端给的字节」）
+      data: Buffer.from(`mock-file-${id}\n`),
     });
     return { body: { file: state.files.get(id) } };
+  }
+
+  // 附件下载：带令牌的 GET /api.php/v1/files/{id} 直接回文件字节（官方 CLI 的 file 没有 get）
+  m = pathname.match(/^\/api\.php\/v1\/files\/(\d+)$/);
+  if (req.method === 'GET' && m) {
+    if (state.fileGetDenied) return { status: 403, body: { error: 'Access not allowed' } };
+    const file = state.files.get(Number(m[1]));
+    if (!file) return EMPTY_FILE_PAGE;
+    if (state.fileGetEmptyFirst > 0) {
+      state.fileGetEmptyFirst -= 1;
+      return EMPTY_FILE_PAGE;
+    }
+    // 真实实例的 Content-Disposition：标题 + 扩展名（标题已带该扩展名就不重复），百分号编码
+    const name = String(file.title).toLowerCase().endsWith(`.${file.extension}`) ? file.title : `${file.title}.${file.extension}`;
+    return {
+      raw: file.data,
+      headers: {
+        'content-type': 'application/octet-stream',
+        'content-disposition': `attachment; filename="${encodeURIComponent(name)}";`,
+      },
+    };
   }
 
   m = pathname.match(/^\/api\.php\/v2\/files\/(\d+)$/);
@@ -763,6 +856,7 @@ export function startMockApi(state = createMockApiState()) {
 
     const result = route(state, req, pathname, query, token, payload);
     if (result.hang) return; // 故意不响应，模拟超时
+    if (result.raw) return sendRaw(res, result);
     return sendJson(res, result.body, result.status || 200);
   });
 

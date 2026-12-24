@@ -1,6 +1,6 @@
 ---
 name: rh-product-feedback
-description: 把自然语言产品反馈落成禅道单据：明确要 Bug 时建正式缺陷单，其余建反馈单；项目推进中的障碍、需求变更、环境依赖可登记为项目问题；也支持查询进度、补充说明、正文带图，以及缺陷单/反馈单的解决、关闭、激活与字段编辑（含批量）。禅道连不上时，能引导你在当前宿主里完成接入与认证。触发场景：「提 Bug / 报缺陷 / 页面报错 / 复现步骤是…」「提需求 / 提建议 / 提交反馈」「登记项目问题 / 项目有问题要记 / 给某项目提个问题」「查反馈 / 查缺陷 / 查项目问题 / 看反馈到哪了 / 补充反馈信息」「把缺陷 1936 标记已解决 / 关闭 / 重新激活」「批量把这些 bug 指给张三 / 改优先级」「帮我装禅道 / 连不上禅道」「帮我重装 / 更新一下技能」，或 report a bug、file a feature request、check feedback status、log a project issue、connect zentao；斜杠命令 `/rh-product-feedback install`（pi：`/skill:rh-product-feedback install`）走安装模式。
+description: 把自然语言产品反馈落成禅道单据：明确要 Bug 时建正式缺陷单，其余建反馈单；项目推进中的障碍、需求变更、环境依赖可登记为项目问题；也支持查询进度、补充说明、正文带图、查看单据与评论里的附件，以及缺陷单/反馈单的解决、关闭、激活与字段编辑（含批量）。禅道连不上时，能引导你在当前宿主里完成接入与认证。触发场景：「提 Bug / 报缺陷 / 页面报错 / 复现步骤是…」「提需求 / 提建议 / 提交反馈」「登记项目问题 / 项目有问题要记 / 给某项目提个问题」「查反馈 / 查缺陷 / 查项目问题 / 看反馈到哪了 / 补充反馈信息 / 看看评论里的截图 / 取附件」「把缺陷 1936 标记已解决 / 关闭 / 重新激活」「批量把这些 bug 指给张三 / 改优先级」「帮我装禅道 / 连不上禅道」「帮我重装 / 更新一下技能」，或 report a bug、file a feature request、check feedback status、log a project issue、connect zentao；斜杠命令 `/rh-product-feedback install`（pi：`/skill:rh-product-feedback install`）走安装模式。
 compatibility: 需要本机 Node.js 18+ 与官方禅道 CLI（npm 包 zentao-cli，固定版本记在 config.local.json 的 zentaoCli），以及本人的禅道账号凭据（见 references/setup.md）。本机没有 Node.js 时由当前 Agent 装（优先用机器上已有的版本管理器，见 setup.md）。
 metadata:
   rh-version: "0.16.0"
@@ -46,7 +46,7 @@ node <技能目录>/scripts/zentao.mjs bug-resolve --id 1936 --resolution fixed 
 node <技能目录>/scripts/zentao.mjs bug-update --ids 1936,1937 --assigned-to zhangsan   # 批量改派
 ```
 
-- **读写都走这一个入口**：读（产品、项目、列表、详情）、写（建单、更新、流转、传图）、查重都是它的子命令，完整清单与每个子命令认的选项见 `--help`；**只有这一条通道**，不同时并存第二套脚本。
+- **读写都走这一个入口**：读（产品、项目、列表、详情、取附件）、写（建单、更新、流转、传图）、查重都是它的子命令，完整清单与每个子命令认的选项见 `--help`；**只有这一条通道**，不同时并存第二套脚本。
 - **不要用宿主里的禅道 MCP 工具写单据**：那个服务端的身份是**服务端配置的固定账号**，经它提交的单据留痕在那个账号名下（见 [references/setup.md](references/setup.md)「禅道 MCP：只给人手动查看」）。
 - 脚本自己读本机凭据并换令牌，令牌经环境变量注入官方 CLI 子进程，**密码与令牌不进上下文**；子命令、参数与排错见 [references/setup.md](references/setup.md)「随包入口脚本」。`<技能目录>` 是技能包根目录：pi 在 `~/.agents/skills/rh-product-feedback`，Claude Code 在 `~/.claude/skills/rh-product-feedback`；用 `skills use` 临时跑时是它给的 supporting-files 目录。
 - 原始 JSON 不进上下文：列表与详情都在脚本进程里过滤、投影过，Agent 只拿表格与结论。
@@ -55,7 +55,7 @@ node <技能目录>/scripts/zentao.mjs bug-update --ids 1936,1937 --assigned-to 
 ## 术语
 
 - **终端用户与禅道账号**：终端用户是当前对话里提出诉求的那个人；**禅道账号**是他的禅道登录身份，单据留痕在它名下（反馈单的**反馈者** `feedbackBy` 也是他——禅道不自动记录，建单时由入口脚本显式填上）。**可见范围**是当前禅道账号能看到的产品的集合。
-- **接入通道**：技能访问禅道的**唯一**路径——官方禅道 CLI（npm 包 `zentao-cli`），替掉了自研的直连实现（见 [ADR-0017](../../docs/adr/0017-用官方禅道CLI替换自研接入通道.md)、[references/zentao-cli.md](references/zentao-cli.md)）。
+- **接入通道**：技能访问禅道的**唯一**路径——官方禅道 CLI（npm 包 `zentao-cli`），替掉了自研的直连实现（见 [ADR-0017](../../docs/adr/0017-用官方禅道CLI替换自研接入通道.md)、[references/zentao-cli.md](references/zentao-cli.md)）。CLI 没有的两件**只读**事（反馈详情 v1 回退、附件清单与 `file-get`）由入口脚本直读禅道 REST，仍只经入口脚本、只带当前账号令牌，不用于写。
 - **随包脚本**：随技能包分发的脚本只有两件事——**入口脚本** `scripts/zentao.mjs`（读写都走它）与**查重助手** `scripts/zentao-dedupe.mjs`（切词）；`scripts/connect.mjs` 起**本机一次性写入页**，让终端用户自己填账号凭据（`set-credentials.sh` / `.ps1` 是终端兜底，效果一样，见 [ADR-0022](../../docs/adr/0022-写凭据走本机一次性页面.md)）。旧的三支脚本（查询器 / 写入脚本 / 上传脚本）已下线。
 - **查重基线**：提单前那次查重扫描到的单据 ID 集合。本次查重同时就是写入的基线——基线之外的编号才可能是本次新建；扫描不完整时基线不算数。
 - **随包默认 vs 本机默认**：随包默认写在技能包 `config.local.json`（公司级、所有人共享，用它之前确认一句）；本机默认存在 `preferences.json`（只对本人生效，绝不写进技能包）。默认产品与默认负责人（含产品 QD）都按这两层解析，见 [references/setup.md](references/setup.md)。
@@ -80,7 +80,7 @@ node <技能目录>/scripts/zentao.mjs bug-update --ids 1936,1937 --assigned-to 
 | 「给 <项目> 登记一个问题 / 项目有问题要记 / 项目推进遇到障碍 / 需求变更要记账」 | [写单据](#2-写单据三种对象共用一套护栏) → [references/workflow.md](references/workflow.md) 的 F1c | 项目问题（挂项目） |
 | 「解决 / 关闭 / 激活项目问题」「改项目问题的字段」 | 说明 CLI 对 `issue` 没有 update / resolve / close / activate，指向禅道网页端；不绕过脚本直调 | — |
 | 「有个问题 / 不太对劲 / 你看看」 | 追问一次「提反馈单、建缺陷单，还是登记项目问题？」，给建议项后再进对应流程 | — |
-| 「反馈 123 什么状态 / 缺陷 456 谁在处理 / 到哪了 / 为什么还没排期」 | [查询与解释进度](#4-查询与解释进度) | — |
+| 「反馈 123 什么状态 / 缺陷 456 谁在处理 / 到哪了 / 为什么还没排期」「看看缺陷 456 评论里的截图 / 把那个附件取下来」 | [查询与解释进度](#4-查询与解释进度) | — |
 | 「再补充一点 / 又复现了一次 / 补上业务场景」 | [补充说明](#5-补充说明与字段编辑) | — |
 | 「把缺陷 456 标记已解决 / 关闭 / 重新激活」「反馈 123 关掉」「改派给某某 / 改优先级」「批量把这几条…」 | [生命周期流转与字段编辑](#5-补充说明与字段编辑) | — |
 | 「修复 xx bug / 把这个 bug 改掉」 | 不属于本技能：这是开发动作，不是产品反馈。说明并指向开发流程 | — |
@@ -173,7 +173,7 @@ node <技能目录>/scripts/zentao.mjs issue-create    --payload-file /tmp/rh-ze
 ## 4. 查询与解释进度
 
 - **列单据**（一次拉全量 + 字段投影 + 客户端筛选）：`node <技能目录>/scripts/zentao.mjs bugs --product <产品ID> [--status active] [--match 关键词]`；反馈单把 `bugs` 换成 `feedbacks`，项目问题用 `issues --project <项目ID> [--match 关键词]`（项目问题只挂项目）。脚本用 `--all` 翻完所有页、只留投影字段、在进程内按 `--status` / `--match` 筛，只打十几行表格（默认 10 条，要更多加 `--limit`），原始 JSON 不进上下文。表头的「可见 N 条」是当前账号在这个产品下能看到的全部，不是第一页。
-- **打开单据**：给了数字 ID → 缺陷 `bug --id <ID>`，反馈 `feedback --id <ID>`，项目问题 `issue --id <ID>`，输出**一行 JSON**：`status`（状态）、`assignee`（负责人）、`processor` + `processedDate`（处理人、处理时间）、`resolution`（结论）、`body`（正文：缺陷单已剥掉标签并归一化空白，可与原文逐字比对；图片引用保留成 `<img fileID="N">`，剥标签不丢它）、`actions`（流水），反馈单另有 `reviewer` / `reviewedDate`；关闭与激活相关字段（`closedBy` / `closedDate` / `resolvedBuild` / `closedReason`）也在详情里，项目问题另有 `owner`（提出人）、`type`、`severity` / `pri` 与 `deadline`（计划解决日期）。只给了标题或产品 → 先用列表的 `--match` 列候选，让他挑编号再打详情；产品也没给时按 2.1 的当前工作目录推断定位（推断不出或查不到结果就问，不自动换产品重试）。
+- **打开单据**：给了数字 ID → 缺陷 `bug --id <ID>`，反馈 `feedback --id <ID>`，项目问题 `issue --id <ID>`，输出**一行 JSON**：`status`（状态）、`assignee`（负责人）、`processor` + `processedDate`（处理人、处理时间）、`resolution`（结论）、`body`（正文：缺陷单已剥掉标签并归一化空白，可与原文逐字比对；图片引用保留成 `<img fileID="N">`，剥标签不丢它）、`actions`（流水），反馈单另有 `reviewer` / `reviewedDate`；关闭与激活相关字段（`closedBy` / `closedDate` / `resolvedBuild` / `closedReason`）也在详情里，项目问题另有 `owner`（提出人）、`type`、`severity` / `pri` 与 `deadline`（计划解决日期）。只给了标题或产品 → 先用列表的 `--match` 列候选，让他挑编号再打详情；产品也没给时按 2.1 的当前工作目录推断定位（推断不出或查不到结果就问，不自动换产品重试）。三种详情都带 `attachments` 附件清单（`fileId` / `title` / `extension` / `size` / `addedBy` / `inBody` / `inComment`）：**评论里挂的截图只有 `inComment: true`**，不在单据的附件列表里；只被引用、列表里没有的带 `unlisted: true`（多半已删除，但通常还能取回）。要看附件（「看看评论里的截图」「把那个文件下下来」）→ `node <技能目录>/scripts/zentao.mjs file-get --file-id <fileId> [--out <目录或文件路径>]` 落到本机：不给 `--out` 放系统临时目录，已存在的目录按目录存（文件名 `<编号>-<标题>`），否则当作文件路径，目标已存在不覆盖；输出一行 JSON 带 `path`——图片用 `read` 看图再描述，录屏 / 文档等把路径交给终端用户。只读，不改单据。清单取不到时详情仍输出、`attachments: null` + `attachmentsError`：如实说「附件清单取不到」，不要说「没有附件」。
 - **流水**：`actions` 每条有 `action` / `actor` / `date` / `comment`，`changes` 是这条动作的字段级差异（`field` + `from` → `to`，空值写「（空）」）。回读刚写过的那条单据时，把写前读到的动作 ID 传给 `--baseline-actions 19451,19452`，基线之外的动作才带 `"new": true`；不传基线就没有 `new` 字段——分不出来就说分不出来，不要把历史动作说成本次新增。CLI 0.4.4 的详情不返回 `actions` 时，如实说「这个版本取不到流水」，不要编。
 - **三段式解释**，不混写：**事实**（字段与 `actions` 直接给出的东西：谁、何时、把什么改成了什么）→ **推断**（基于事实的判断，每条标注「推断」）→ **无法确定**（禅道里没有的信息）。排期是最常见的坑：`plan` 与 `version` 均为空，只能说「禅道里没有排期记录」，不能写成「产品经理拒绝了需求」——那是推断，且必须写明只是推断。**输出格式**：当前状态 / 负责人 / 处理时间线（`actions` 倒序）/ 结论 / 需要补充的信息；话术与样例见 [references/workflow.md](references/workflow.md) 的 F2 / F3。
 
@@ -203,7 +203,7 @@ node <技能目录>/scripts/zentao.mjs issue-create    --payload-file /tmp/rh-ze
 
 1. **传图**：`file-create --file <图片路径> --object-type <bug|feedback> --object-id <单据ID>`，输出文件标识与图片引用 `reference`。
 2. **放引用**：`reference` **原样**写进追加段落（服务端读取地址 + `?v=1`，网页直接显示；不要手拼、不要去掉查询串，形态与原因见 [references/workflow.md](references/workflow.md) F5 第 6 节）。禅道更新接口**无条件覆盖**、没有版本号 CAS，图片只能落在**原文之后的追加段落**里（不是插进正文中间），段落标签按场景写（「截图 1」之类），按 §5 的更新路径写入。
-3. **回读**：更新回读通过（完整预期正文 + 本次新增 `edited`），且 `bug --id` / `feedback --id` 的 `body` 里看得到 `<img fileID="N">`，`N` 与传图返回的 `fileId` 一致。图拿不到就如实说拿不到，不用文字描述假装图已放上去；结果不确定先去单据里看有没有多出附件，**不重复上传**。单据里原有的内嵌图片不用处理：更新命令写回原文时会保护它们。
+3. **回读**：更新回读通过（完整预期正文 + 本次新增 `edited`），且 `bug --id` / `feedback --id` 的 `body` 里看得到 `<img fileID="N">`，`N` 与传图返回的 `fileId` 一致（`attachments` 清单里也有它，`inBody: true`）。图拿不到就如实说拿不到，不用文字描述假装图已放上去；结果不确定先去单据里看有没有多出附件，**不重复上传**。单据里原有的内嵌图片不用处理：更新命令写回原文时会保护它们。
 
 步骤与话术见 [references/workflow.md](references/workflow.md) 的 F5；上传通道的事实（单文件上限、引用形态、`--object-type` 的取值）见 [references/zentao-cli.md](references/zentao-cli.md)「传图」；失败与超时的处置见 [references/error-handling.md](references/error-handling.md)「图片上传失败」。
 
