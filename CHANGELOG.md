@@ -9,10 +9,14 @@
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-24
+
+**升级须做**：本机技能目录里的 `rh-product-feedback` 要按 [quick-start.md](docs/quick-start.md) 的「重装 / 更新」更新一次，才能看单据与评论里的附件（本机凭据与官方禅道 CLI 都不用动）。
+
 ### 新增
 
-- 详情（`bug` / `feedback` / `issue --id`）输出带 `attachments` 附件清单：单据附件 + 正文引用 + **评论里挂的截图**（评论里的图片只在流水里，官方 CLI 的 `get` 不返回流水，清单由入口脚本直读禅道 REST 详情取得；读不到时 `attachments: null` + `attachmentsError`，单据本体照常）
-- 新增只读子命令 `file-get --file-id <附件编号> [--out <目录或文件路径>]`：把附件逐字节取到本机并给出路径（图片、录屏、文档都行；官方 CLI 的 `file` 没有 `get`，网页读取地址只认浏览器登录）。禅道对不存在的编号回 200 空页，脚本只读重试一次后如实报错，不把空页当附件落盘
+- 查单据时能看到附件了：`bug` / `feedback` / `issue --id` 的输出多一份 `attachments` 附件清单——单据上的附件、正文里引用的图，以及**评论里挂的截图**（它只在评论流水里，不在单据的附件列表里，之前完全看不到）。清单读不到时详情照常给出，`attachments: null` + `attachmentsError`，不说成「没有附件」
+- 新增只读子命令 `file-get --file-id <附件编号> [--out <目录或文件路径>]`：把附件逐字节取到本机并给出路径，图片直接看、录屏 / 文档把路径交给用户。官方 CLI 的 `file` 没有 `get`，网页读取地址又只认浏览器登录，这一步由入口脚本直读禅道 REST（只读，不改单据）；禅道对不存在的编号回 200 空页，脚本只读重试一次后如实报错，不把空页当附件落盘
 
 ## [0.16.0] - 2026-12-09
 
@@ -291,7 +295,8 @@
 - 写入结果不确定时先查后报，同一份内容不重复创建（禅道创建没有幂等键）
 - 边界写进技能：写入经禅道 MCP 的共享身份，单据留痕在该账号名下；附件上传、关闭、删除、指派不开放
 
-[Unreleased]: https://github.com/xuxzh/ruihui-skills/compare/v0.16.0...HEAD
+[Unreleased]: https://github.com/xuxzh/ruihui-skills/compare/v0.17.0...HEAD
+[0.17.0]: https://github.com/xuxzh/ruihui-skills/compare/v0.16.0...v0.17.0
 [0.16.0]: https://github.com/xuxzh/ruihui-skills/compare/v0.15.4...v0.16.0
 [0.15.4]: https://github.com/xuxzh/ruihui-skills/compare/v0.15.3...v0.15.4
 [0.15.3]: https://github.com/xuxzh/ruihui-skills/compare/v0.15.2...v0.15.3
